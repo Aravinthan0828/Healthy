@@ -1,103 +1,47 @@
-
-import tailwindcss from '@tailwindcss/vite';
-import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
-import { VitePWA } from 'vite-plugin-pwa';
 
-export default defineConfig(() => ({
-  // GitHub Pages repository path
-  base: '/Healthy/',
+export default defineConfig(() => {
+  return {
+    base: './',
+    plugins: [
+      {
+        name: 'copy-static-site-assets',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const distDir = path.resolve(__dirname, 'dist');
+          if (!fs.existsSync(distDir)) return;
 
-  plugins: [
-    react(),
-    tailwindcss(),
+          const folders = ['css', 'js', 'assets'];
+          for (const dir of folders) {
+            const src = path.resolve(__dirname, dir);
+            const dest = path.resolve(distDir, dir);
+            if (fs.existsSync(src)) {
+              fs.cpSync(src, dest, { recursive: true, force: true });
+            }
+          }
 
-    VitePWA({
-      registerType: 'autoUpdate',
-
-      includeAssets: [
-        'icon.svg',
-        'apple-touch-icon.png',
-      ],
-
-      manifest: {
-        id: '/Healthy/',
-        name: 'Healthy Life — Personal Fitness & Lifestyle',
-        short_name: 'HealthyLife',
-        description: 'Your Health. Your Habits. Your Better Tomorrow.',
-        theme_color: '#0F2942',
-        background_color: '#F8FAFC',
-        display: 'standalone',
-
-        start_url: '/Healthy/',
-        scope: '/Healthy/',
-
-        icons: [
-          {
-            src: '/Healthy/pwa-192x192.png',
-            sizes: '192x192',
-            type: 'image/png',
-            purpose: 'any',
-          },
-          {
-            src: '/Healthy/pwa-512x512.png',
-            sizes: '512x512',
-            type: 'image/png',
-            purpose: 'any',
-          },
-          {
-            src: '/Healthy/pwa-maskable-512x512.png',
-            sizes: '512x512',
-            type: 'image/png',
-            purpose: 'maskable',
-          },
-        ],
+          const files = ['manifest.webmanifest', 'sw.js', '.nojekyll'];
+          for (const file of files) {
+            const srcFile = path.resolve(__dirname, file);
+            const destFile = path.resolve(distDir, file);
+            if (fs.existsSync(srcFile)) {
+              fs.copyFileSync(srcFile, destFile);
+            }
+          }
+        },
       },
-
-      workbox: {
-        globPatterns: [
-          '**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}',
-        ],
-        globIgnores: ['assets/aistudio/**'],
-        maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-        navigateFallbackDenylist: [/^\/api\//],
-      },
-
-      devOptions: {
-        enabled: false,
-        type: 'module',
-      },
-    }),
-
-    {
-      name: 'copy-unbundled-src-assets',
-      apply: 'build',
-
-      closeBundle() {
-        const distDir = path.resolve(__dirname, 'dist');
-        const srcAssets = path.resolve(__dirname, 'src/assets');
-        const distAssets = path.resolve(distDir, 'src/assets');
-
-        if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-          fs.cpSync(srcAssets, distAssets, {
-            recursive: true,
-            force: true,
-          });
-        }
+    ],
+    resolve: {
+      alias: {
+        '@': path.resolve(__dirname, '.'),
       },
     },
-  ],
-
-  resolve: {
-    alias: {
-      '@': path.resolve(__dirname, '.'),
+    server: {
+      hmr: process.env.DISABLE_HMR !== 'true',
+      watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
-  },
-
-  server: {
-    hmr: process.env.DISABLE_HMR !== 'true',
-    watch: process.env.DISABLE_HMR === 'true' ? null : {},
-  },
-}));
+  };
+});

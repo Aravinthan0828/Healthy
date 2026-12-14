@@ -429,7 +429,7 @@ async function startServer() {
       const today = formatDateInTz(new Date(), timezone);
       const userId = `usr_${crypto.randomUUID().slice(0, 12)}`;
       const age = calculateAgeFromDob(dob);
-      const suggestedTheme = gender === 'female' ? 'theme_b' : 'theme_a';
+      const suggestedTheme = gender === 'male' ? 'theme_a' : 'theme_b';
       const profile_picture = saveProfilePictureAsset(userId, rawProfilePic);
 
       const userRow: StoredUserRow = {
@@ -1277,6 +1277,17 @@ export function injectQuery(url) {
 }
 export class ErrorOverlay extends HTMLElement {}
 `);
+    });
+
+    const rootDir = process.cwd();
+    app.use('/css', express.static(path.join(rootDir, 'css')));
+    app.use('/js', express.static(path.join(rootDir, 'js')));
+    app.use('/assets', express.static(path.join(rootDir, 'assets')));
+    app.get('/manifest.webmanifest', (_req, res) => {
+      res.type('application/manifest+json').sendFile(path.join(rootDir, 'manifest.webmanifest'));
+    });
+    app.get('/sw.js', (_req, res) => {
+      res.type('application/javascript').sendFile(path.join(rootDir, 'sw.js'));
     });
 
     app.use(vite.middlewares);

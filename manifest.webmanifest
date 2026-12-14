@@ -1,0 +1,31 @@
+{
+  "id": "./",
+  "name": "Healthy Life — Personal Fitness & Lifestyle",
+  "short_name": "HealthyLife",
+  "description": "Your Health. Your Habits. Your Better Tomorrow.",
+  "theme_color": "#DB2777",
+  "background_color": "#FFF6F9",
+  "display": "standalone",
+  "start_url": "./",
+  "scope": "./",
+  "icons": [
+    {
+      "src": "./assets/icons/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icons/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icons/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

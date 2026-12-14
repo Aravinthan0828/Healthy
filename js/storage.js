@@ -1,0 +1,1302 @@
+(function (global) {
+  'use strict';
+
+  var D = global.HLData;
+  var DB_KEY = 'hl_static_db_v1';
+  var PASSKEYS_KEY = 'hl_static_passkeys_v1';
+  var RESET_KEY = 'hl_static_resets_v1';
+  var SESSION_KEY = 'hl_static_session_v1';
+
+  var memoryToken = null;
+  var serverModePromise = null;
+  var isServerAvailable = false;
+
+  function probeServer() {
+    if (serverModePromise) return serverModePromise;
+    if (typeof window === 'undefined' || window.location.protocol === 'file:') {
+      isServerAvailable = false;
+      serverModePromise = Promise.resolve(false);
+      return serverModePromise;
+    }
+    var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = controller ? setTimeout(function () { controller.abort(); }, 1200) : null;
+    serverModePromise = fetch('./api/health', {
+      cache: 'no-store',
+      signal: controller ? controller.signal : undefined,
+    })
+      .then(function (res) {
+        if (timer) clearTimeout(timer);
+        var ct = res.headers.get('content-type') || '';
+        if (!res.ok || ct.indexOf('application/json') === -1) return false;
+        return res.json().then(function (j) { return Boolean(j && j.ok); }).catch(function () { return false; });
+      })
+      .catch(function () {
+        if (timer) clearTimeout(timer);
+        return false;
+      })
+      .then(function (ok) {
+        isServerAvailable = ok;
+        return ok;
+      });
+    return serverModePromise;
+  }
+
+  function apiFetch(url, options) {
+    options = options || {};
+    var headers = new Headers(options.headers || {});
+    if (!headers.has('Content-Type') && options.body && !(options.body instanceof FormData)) {
+      headers.set('Content-Type', 'application/json');
+    }
+    if (memoryToken && !headers.has('Authorization')) {
+      headers.set('Authorization', 'Bearer ' + memoryToken);
+    }
+    return fetch(url, Object.assign({}, options, { headers: headers, credentials: 'include' })).then(function (res) {
+      if (res.status === 204) return undefined;
+      var ct = res.headers.get('content-type') || '';
+      if (ct.indexOf('application/json') !== -1) {
+        return res.json().then(function (data) {
+          if (!res.ok) throw new Error((data && data.error) || 'Request failed (' + res.status + ')');
+          return data;
+        });
+      }
+      if (!res.ok) throw new Error('Request failed (' + res.status + ')');
+      return res.text();
+    });
+  }
+
+  // ── LOCAL BROWSER 10-WORKSHEET ENGINE (FOR GITHUB PAGES / OFFLINE) ──────────
+  function emptyDb() {
+    var db = {};
+    D.WORKSHEET_NAMES.forEach(function (name) { db[name] = []; });
+    return db;
+  }
+
+  function loadDb() {
+    try {
+      var raw = localStorage.getItem(DB_KEY);
+      var parsed = raw ? JSON.parse(raw) : null;
+      var db = emptyDb();
+      if (parsed && typeof parsed === 'object') {
+        D.WORKSHEET_NAMES.forEach(function (name) {
+          if (Array.isArray(parsed[name])) db[name] = parsed[name];
+        });
+      }
+      return db;
+    } catch (e) {
+      return emptyDb();
+    }
+  }
+
+  function saveDb(db) {
+    localStorage.setItem(DB_KEY, JSON.stringify(db));
+  }
+
+  function loadJsonMap(key, fallback) {
+    try {
+      var raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  function saveJsonMap(key, val) {
+    localStorage.setItem(key, JSON.stringify(val));
+  }
+
+  function hashPasswordLocal(password, salt) {
+    var str = String(salt || '') + ':' + String(password || '');
+    if (global.crypto && global.crypto.subtle && typeof TextEncoder !== 'undefined') {
+      return global.crypto.subtle.digest('SHA-256', new TextEncoder().encode(str)).then(function (buf) {
+        var bytes = new Uint8Array(buf);
+        var hex = '';
+        for (var i = 0; i < bytes.length; i++) {
+          hex += ('0' + bytes[i].toString(16)).slice(-2);
+        }
+        return salt + '$' + hex;
+      });
+    }
+    // Deterministic fallback hash if crypto.subtle unavailable
+    var h = 2166136261;
+    for (var j = 0; j < str.length; j++) {
+      h ^= str.charCodeAt(j);
+      h = Math.imul(h, 16777619);
+    }
+    return Promise.resolve(salt + '$' + (h >>> 0).toString(16));
+  }
+
+  function verifyPasswordLocal(password, storedHash) {
+    var parts = String(storedHash || '').split('$');
+    if (parts.length !== 2) return Promise.resolve(false);
+    return hashPasswordLocal(password, parts[0]).then(function (computed) {
+      return computed === storedHash;
+    });
+  }
+
+  function parseJsonSafe(str, fallback) {
+    try {
+      return typeof str === 'string' ? JSON.parse(str) : (str || fallback);
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  function serializeUser(row) {
+    if (!row) return null;
+    var goals = Object.assign({}, D.DEFAULT_GOALS, parseJsonSafe(row.goals_json, {}));
+    var privacy = Object.assign({}, D.DEFAULT_PRIVACY, parseJsonSafe(row.privacy_json, {}));
+    return {
+      id: row.id,
+      user_id: row.user_id,
+      full_name: row.full_name,
+      dob: row.dob,
+      age: Number(row.age || D.calculateAgeFromDob(row.dob)),
+      mobile: row.mobile,
+      gender: row.gender || 'other',
+      email: row.email,
+      theme_preset: row.theme_preset === 'theme_a' ? 'theme_a' : 'theme_b',
+      dark_mode: String(row.dark_mode) === 'true' || row.dark_mode === true,
+      timezone: row.timezone || 'Asia/Kolkata',
+      profile_picture: row.profile_picture || '',
+      goals: goals,
+      privacy: privacy,
+      apps_script_url: row.apps_script_url || D.DEFAULT_APPS_SCRIPT_URL,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    };
+  }
+
+  function getSessionUserIdLocal() {
+    var s = loadJsonMap(SESSION_KEY, null) || loadJsonMapSession(SESSION_KEY, null);
+    if (!s || !s.userId) return null;
+    if (s.exp && Date.now() > s.exp) {
+      clearSessionLocal();
+      return null;
+    }
+    return s.userId;
+  }
+
+  function loadJsonMapSession(key, fallback) {
+    try {
+      var raw = sessionStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  function saveSessionLocal(userId, rememberMe) {
+    var payload = {
+      userId: userId,
+      exp: Date.now() + (rememberMe ? 30 : 1) * 24 * 60 * 60 * 1000,
+    };
+    if (rememberMe) {
+      localStorage.setItem(SESSION_KEY, JSON.stringify(payload));
+      sessionStorage.removeItem(SESSION_KEY);
+    } else {
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(payload));
+      localStorage.removeItem(SESSION_KEY);
+    }
+  }
+
+  function clearSessionLocal() {
+    localStorage.removeItem(SESSION_KEY);
+    sessionStorage.removeItem(SESSION_KEY);
+  }
+
+  function getUserRowsLocal(db, sheet, userId) {
+    return (db[sheet] || []).filter(function (r) {
+      return String(r.user_id) === String(userId);
+    });
+  }
+
+  function computeDashboardLocal(db, userId, date, userRow) {
+    var profile = serializeUser(userRow);
+    var goals = profile.goals;
+
+    var waterRows = getUserRowsLocal(db, 'Water_Tracking', userId).filter(function (r) { return r.date === date; });
+    var exerciseRows = getUserRowsLocal(db, 'Exercise_Tracking', userId).filter(function (r) { return r.date === date; });
+    var foodRows = getUserRowsLocal(db, 'Food_Tracking', userId).filter(function (r) { return r.date === date; });
+    var sleepRows = getUserRowsLocal(db, 'Sleep_Tracking', userId).filter(function (r) { return r.date === date; });
+    var habitDefs = getUserRowsLocal(db, 'Custom_Habits', userId).filter(function (h) { return String(h.active) !== 'false'; });
+    var activityRows = getUserRowsLocal(db, 'Daily_Activities', userId).filter(function (r) { return r.date === date && r.type === 'habit'; });
+    var bodyRows = getUserRowsLocal(db, 'Body_Tracking', userId).slice().sort(function (a, b) {
+      return String(b.date).localeCompare(String(a.date));
+    });
+
+    var waterMl = waterRows.reduce(function (s, r) { return s + Number(r.amount_ml || 0); }, 0);
+    var waterGoalMl = Math.round((goals.waterLitres || 3) * 1000);
+    var exerciseMin = exerciseRows.reduce(function (s, r) { return s + Number(r.duration_min || 0); }, 0);
+    var caloriesBurned = exerciseRows.reduce(function (s, r) { return s + Number(r.calories_est || 0); }, 0);
+
+    var caloriesIn = foodRows.reduce(function (s, r) { return s + Number(r.calories || 0); }, 0);
+    var proteinG = foodRows.reduce(function (s, r) { return s + Number(r.protein_g || 0); }, 0);
+    var carbsG = foodRows.reduce(function (s, r) { return s + Number(r.carbs_g || 0); }, 0);
+    var fatG = foodRows.reduce(function (s, r) { return s + Number(r.fat_g || 0); }, 0);
+    var fibreG = foodRows.reduce(function (s, r) { return s + Number(r.fibre_g || 0); }, 0);
+    var fruitServings = foodRows.reduce(function (s, r) { return s + Number(r.fruit_servings || 0); }, 0);
+    var vegServings = foodRows.reduce(function (s, r) { return s + Number(r.veg_servings || 0); }, 0);
+    var addedSugarG = foodRows.reduce(function (s, r) { return s + Number(r.added_sugar_g || 0); }, 0);
+    var naturalSugarG = foodRows.reduce(function (s, r) { return s + Number(r.natural_sugar_g || 0); }, 0);
+    var sleepMin = sleepRows.reduce(function (s, r) { return s + Number(r.duration_min || 0); }, 0);
+
+    var mealsStatus = {
+      breakfast: foodRows.some(function (r) { return r.meal_type === 'Breakfast'; }),
+      lunch: foodRows.some(function (r) { return r.meal_type === 'Lunch'; }),
+      dinner: foodRows.some(function (r) { return r.meal_type === 'Dinner'; }),
+    };
+
+    var completedSet = {};
+    activityRows.forEach(function (a) {
+      if (String(a.completed) === 'true' || a.completed === true) {
+        completedSet[String(a.ref_id)] = true;
+      }
+    });
+    var habitsTotal = habitDefs.length;
+    var habitsDone = habitDefs.filter(function (h) { return Boolean(completedSet[String(h.id)]); }).length;
+
+    var sugarFreeFlag = getUserRowsLocal(db, 'Daily_Activities', userId).some(function (r) {
+      return r.date === date && r.type === 'sugar_free' && (String(r.completed) === 'true' || r.completed === true);
+    });
+    var sugarFreeDay = addedSugarG === 0 && (sugarFreeFlag || foodRows.length > 0);
+
+    var waterScore = Math.min(1, waterMl / Math.max(1, waterGoalMl));
+    var exerciseScore = Math.min(1, exerciseMin / Math.max(1, goals.exerciseMinutes));
+    var proteinScore = Math.min(1, proteinG / Math.max(1, goals.proteinGrams));
+    var produceScore = Math.min(1, (fruitServings + vegServings) / Math.max(1, goals.fruitServings + goals.vegServings));
+    var sleepScore = Math.min(1, sleepMin / Math.max(1, goals.sleepHours * 60));
+    var habitScore = habitsTotal > 0 ? habitsDone / habitsTotal : 0;
+    var mealScore = ((mealsStatus.breakfast ? 1 : 0) + (mealsStatus.lunch ? 1 : 0) + (mealsStatus.dinner ? 1 : 0)) / 3;
+    var sugarScore = addedSugarG <= goals.addedSugarLimitGrams
+      ? 1
+      : Math.max(0, 1 - (addedSugarG - goals.addedSugarLimitGrams) / 50);
+
+    var completionPct = Math.round(
+      (waterScore * 0.15 +
+        exerciseScore * 0.18 +
+        proteinScore * 0.12 +
+        produceScore * 0.12 +
+        sleepScore * 0.13 +
+        habitScore * 0.15 +
+        mealScore * 0.1 +
+        sugarScore * 0.05) * 100
+    );
+
+    var allActiveDates = {};
+    ['Water_Tracking', 'Exercise_Tracking', 'Food_Tracking', 'Sleep_Tracking', 'Daily_Activities'].forEach(function (sheet) {
+      getUserRowsLocal(db, sheet, userId).forEach(function (r) {
+        if (r.date) allActiveDates[String(r.date)] = true;
+      });
+    });
+
+    var streakDays = 0;
+    var cursor = new Date(date + 'T12:00:00Z');
+    for (var i = 0; i < 60; i++) {
+      var iso = cursor.toISOString().slice(0, 10);
+      if (allActiveDates[iso]) {
+        streakDays++;
+        cursor.setUTCDate(cursor.getUTCDate() - 1);
+      } else if (i === 0) {
+        cursor.setUTCDate(cursor.getUTCDate() - 1);
+      } else {
+        break;
+      }
+    }
+
+    var weeklyActive = 0;
+    var wCursor = new Date(date + 'T12:00:00Z');
+    for (var w = 0; w < 7; w++) {
+      if (allActiveDates[wCursor.toISOString().slice(0, 10)]) weeklyActive++;
+      wCursor.setUTCDate(wCursor.getUTCDate() - 1);
+    }
+
+    var latestWeightKg = bodyRows.length > 0 && Number(bodyRows[0].weight_kg) > 0
+      ? Number(bodyRows[0].weight_kg)
+      : null;
+
+    return {
+      date: date,
+      completionPct: completionPct,
+      waterMl: waterMl,
+      waterGoalMl: waterGoalMl,
+      exerciseMin: exerciseMin,
+      exerciseGoalMin: goals.exerciseMinutes,
+      caloriesIn: Math.round(caloriesIn),
+      caloriesBurned: Math.round(caloriesBurned),
+      proteinG: Math.round(proteinG * 10) / 10,
+      carbsG: Math.round(carbsG * 10) / 10,
+      fatG: Math.round(fatG * 10) / 10,
+      fibreG: Math.round(fibreG * 10) / 10,
+      fruitServings: Math.round(fruitServings * 10) / 10,
+      vegServings: Math.round(vegServings * 10) / 10,
+      sleepMin: sleepMin,
+      addedSugarG: Math.round(addedSugarG * 10) / 10,
+      naturalSugarG: Math.round(naturalSugarG * 10) / 10,
+      sugarFreeDay: sugarFreeDay,
+      mealsStatus: mealsStatus,
+      habitsDone: habitsDone,
+      habitsTotal: habitsTotal,
+      latestWeightKg: latestWeightKg,
+      streakDays: streakDays,
+      weeklyChallengeProgress: Math.round((weeklyActive / 7) * 100),
+    };
+  }
+
+  function getUserPasskeysLocal(userId) {
+    var list = loadJsonMap(PASSKEYS_KEY, []);
+    return list.filter(function (p) { return String(p.userId) === String(userId); });
+  }
+
+  // ── PURE JS ZIP BUILDER (FOR GITHUB PAGES CLIENT-SIDE ANDROID STUDIO .ZIP) ─
+  var CRC_TABLE = (function () {
+    var t = new Uint32Array(256);
+    for (var n = 0; n < 256; n++) {
+      var c = n;
+      for (var k = 0; k < 8; k++) {
+        c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      }
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+
+  function crc32Bytes(u8) {
+    var c = 0xffffffff;
+    for (var i = 0; i < u8.length; i++) {
+      c = CRC_TABLE[(c ^ u8[i]) & 0xff] ^ (c >>> 8);
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  function strToUtf8Bytes(str) {
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str);
+    var arr = [];
+    for (var i = 0; i < str.length; i++) {
+      arr.push(str.charCodeAt(i) & 0xff);
+    }
+    return new Uint8Array(arr);
+  }
+
+  function buildLocalZipBlob(files) {
+    var localParts = [];
+    var centralParts = [];
+    var offset = 0;
+
+    files.forEach(function (file) {
+      var nameBytes = strToUtf8Bytes(file.name);
+      var dataBytes = strToUtf8Bytes(file.content);
+      var crc = crc32Bytes(dataBytes);
+
+      var lh = new Uint8Array(30);
+      var lv = new DataView(lh.buffer);
+      lv.setUint32(0, 0x04034b50, true);
+      lv.setUint16(4, 20, true);
+      lv.setUint16(6, 0x0800, true);
+      lv.setUint16(8, 0, true); // Store
+      lv.setUint16(10, 0, true);
+      lv.setUint16(12, 0x5421, true);
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, dataBytes.length, true);
+      lv.setUint32(22, dataBytes.length, true);
+      lv.setUint16(26, nameBytes.length, true);
+      lv.setUint16(28, 0, true);
+
+      localParts.push(lh, nameBytes, dataBytes);
+
+      var ch = new Uint8Array(46);
+      var cv = new DataView(ch.buffer);
+      cv.setUint32(0, 0x02014b50, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x0800, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint16(12, 0, true);
+      cv.setUint16(14, 0x5421, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, dataBytes.length, true);
+      cv.setUint32(24, dataBytes.length, true);
+      cv.setUint16(28, nameBytes.length, true);
+      cv.setUint16(30, 0, true);
+      cv.setUint16(32, 0, true);
+      cv.setUint16(34, 0, true);
+      cv.setUint16(36, 0, true);
+      cv.setUint32(38, 0, true);
+      cv.setUint32(42, offset, true);
+
+      centralParts.push(ch, nameBytes);
+      offset += lh.length + nameBytes.length + dataBytes.length;
+    });
+
+    var centralSize = centralParts.reduce(function (s, b) { return s + b.length; }, 0);
+    var eocd = new Uint8Array(22);
+    var ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, files.length, true);
+    ev.setUint16(10, files.length, true);
+    ev.setUint32(12, centralSize, true);
+    ev.setUint32(16, offset, true);
+    ev.setUint16(20, 0, true);
+
+    return new Blob([].concat(localParts, centralParts, [eocd]), { type: 'application/zip' });
+  }
+
+  function buildAndroidFilesList(safeAppUrl) {
+    var prefix = 'HealthyLife-Android/';
+    return [
+      {
+        name: prefix + 'settings.gradle.kts',
+        content: 'pluginManagement {\n    repositories {\n        google()\n        mavenCentral()\n        gradlePluginPortal()\n    }\n}\ndependencyResolutionManagement {\n    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)\n    repositories {\n        google()\n        mavenCentral()\n    }\n}\nrootProject.name = "HealthyLife"\ninclude(":app")\n',
+      },
+      {
+        name: prefix + 'build.gradle.kts',
+        content: 'plugins {\n    id("com.android.application") version "8.5.2" apply false\n    id("org.jetbrains.kotlin.android") version "1.9.24" apply false\n}\n',
+      },
+      {
+        name: prefix + 'gradle.properties',
+        content: 'org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\nandroid.useAndroidX=true\nkotlin.code.style=official\nandroid.nonTransitiveRClass=true\n',
+      },
+      {
+        name: prefix + 'app/build.gradle.kts',
+        content: 'plugins {\n    id("com.android.application")\n    id("org.jetbrains.kotlin.android")\n}\n\nandroid {\n    namespace = "com.healthylife.app"\n    compileSdk = 34\n\n    defaultConfig {\n        applicationId = "com.healthylife.app"\n        minSdk = 24\n        targetSdk = 34\n        versionCode = 1\n        versionName = "1.0.0"\n        buildConfigField("String", "APP_URL", "\\"' + safeAppUrl + '\\"")\n    }\n\n    buildFeatures {\n        buildConfig = true\n    }\n\n    buildTypes {\n        release {\n            isMinifyEnabled = false\n            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")\n        }\n    }\n\n    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_17\n        targetCompatibility = JavaVersion.VERSION_17\n    }\n    kotlinOptions {\n        jvmTarget = "17"\n    }\n}\n\ndependencies {\n    implementation("androidx.core:core-ktx:1.13.1")\n    implementation("androidx.appcompat:appcompat:1.7.0")\n    implementation("com.google.android.material:material:1.12.0")\n}\n',
+      },
+      {
+        name: prefix + 'app/proguard-rules.pro',
+        content: '# Keep WebView JS bridges\n-keepclassmembers class * {\n    @android.webkit.JavascriptInterface <methods>;\n}\n',
+      },
+      {
+        name: prefix + 'app/src/main/AndroidManifest.xml',
+        content: '<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n    <uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <application\n        android:allowBackup="true"\n        android:label="@string/app_name"\n        android:supportsRtl="true"\n        android:theme="@style/Theme.HealthyLife"\n        android:usesCleartextTraffic="false">\n        <activity\n            android:name=".MainActivity"\n            android:configChanges="orientation|screenSize|keyboardHidden"\n            android:exported="true">\n            <intent-filter>\n                <action android:name="android.intent.action.MAIN" />\n                <category android:name="android.intent.category.LAUNCHER" />\n            </intent-filter>\n        </activity>\n    </application>\n</manifest>\n',
+      },
+      {
+        name: prefix + 'app/src/main/res/values/strings.xml',
+        content: '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="app_name">Healthy Life</string>\n</resources>\n',
+      },
+      {
+        name: prefix + 'app/src/main/res/values/themes.xml',
+        content: '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <style name="Theme.HealthyLife" parent="Theme.Material3.DayNight.NoActionBar">\n        <item name="android:statusBarColor">#0F2942</item>\n    </style>\n</resources>\n',
+      },
+      {
+        name: prefix + 'app/src/main/java/com/healthylife/app/MainActivity.kt',
+        content: 'package com.healthylife.app\n\nimport android.annotation.SuppressLint\nimport android.os.Bundle\nimport android.webkit.CookieManager\nimport android.webkit.WebSettings\nimport android.webkit.WebView\nimport android.webkit.WebViewClient\nimport androidx.activity.OnBackPressedCallback\nimport androidx.appcompat.app.AppCompatActivity\n\nclass MainActivity : AppCompatActivity() {\n    private lateinit var webView: WebView\n\n    @SuppressLint("SetJavaScriptEnabled")\n    override fun onCreate(savedInstanceState: Bundle?) {\n        super.onCreate(savedInstanceState)\n        webView = WebView(this)\n        setContentView(webView)\n        val cookieManager = CookieManager.getInstance()\n        cookieManager.setAcceptCookie(true)\n        cookieManager.setAcceptThirdPartyCookies(webView, true)\n        webView.settings.apply {\n            javaScriptEnabled = true\n            domStorageEnabled = true\n            databaseEnabled = true\n            cacheMode = WebSettings.LOAD_DEFAULT\n            useWideViewPort = true\n            loadWithOverviewMode = true\n        }\n        webView.webViewClient = WebViewClient()\n        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {\n            override fun handleOnBackPressed() {\n                if (webView.canGoBack()) webView.goBack() else finish()\n            }\n        })\n        webView.loadUrl(BuildConfig.APP_URL)\n    }\n}\n',
+      },
+      {
+        name: prefix + 'README.md',
+        content: '# Healthy Life — Android App Project\n\nTarget App URL: ' + safeAppUrl + '\n\nOpen this folder in Android Studio and select Build -> Build Bundle(s)/APK(s) -> Build APK(s).\n',
+      },
+    ];
+  }
+
+  // ── PUBLIC STORAGE API (UNIFIED SERVER + STATIC LOCAL FALLBACK) ─────────────
+  var HLStorage = {
+    isServerMode: function () { return isServerAvailable; },
+
+    init: function () {
+      return probeServer();
+    },
+
+    me: function () {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/auth/me');
+        }
+        var userId = getSessionUserIdLocal();
+        if (!userId) throw new Error('Not signed in.');
+        var db = loadDb();
+        var userRow = db.Users.find(function (u) { return String(u.user_id) === String(userId); });
+        if (!userRow) throw new Error('User not found.');
+        return {
+          user: serializeUser(userRow),
+          passkeys: getUserPasskeysLocal(userId),
+        };
+      });
+    },
+
+    login: function (email, password, rememberMe) {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/auth/login', {
+            method: 'POST',
+            body: JSON.stringify({ email: email, password: password, remember_me: Boolean(rememberMe) }),
+          }).then(function (res) {
+            memoryToken = res.token;
+            return res;
+          });
+        }
+        var norm = String(email || '').trim().toLowerCase();
+        var db = loadDb();
+        var userRow = db.Users.find(function (u) { return String(u.email).trim().toLowerCase() === norm; });
+        if (!userRow) return Promise.reject(new Error('Invalid email or password.'));
+        return verifyPasswordLocal(password, userRow.password_hash).then(function (valid) {
+          if (!valid) throw new Error('Invalid email or password.');
+          saveSessionLocal(userRow.user_id, Boolean(rememberMe));
+          return {
+            token: 'local_' + userRow.user_id,
+            user: serializeUser(userRow),
+            passkeys: getUserPasskeysLocal(userRow.user_id),
+          };
+        });
+      });
+    },
+
+    register: function (payload) {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/auth/register', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          }).then(function (res) {
+            memoryToken = res.token;
+            return res;
+          });
+        }
+        var fullName = String(payload.full_name || '').trim();
+        var dob = String(payload.dob || '').trim();
+        var mobile = String(payload.mobile || '').trim();
+        var gender = ['male', 'female', 'other'].indexOf(payload.gender) !== -1 ? payload.gender : 'other';
+        var email = String(payload.email || '').trim().toLowerCase();
+        var password = String(payload.password || '');
+        var confirmPassword = String(payload.confirm_password || '');
+        var tz = String(payload.timezone || 'Asia/Kolkata').trim() || 'Asia/Kolkata';
+
+        if (!fullName || !dob || !mobile || !email || !password) {
+          return Promise.reject(new Error('All required registration fields must be filled.'));
+        }
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          return Promise.reject(new Error('Please enter a valid email address.'));
+        }
+        if (password.length < 6) {
+          return Promise.reject(new Error('Password must be at least 6 characters long.'));
+        }
+        if (confirmPassword && password !== confirmPassword) {
+          return Promise.reject(new Error('Passwords do not match.'));
+        }
+
+        var db = loadDb();
+        if (db.Users.some(function (u) { return String(u.email).trim().toLowerCase() === email; })) {
+          return Promise.reject(new Error('An account with this email already exists.'));
+        }
+
+        var userId = D.uid('usr');
+        var salt = D.uid('slt');
+        return hashPasswordLocal(password, salt).then(function (hash) {
+          var now = new Date().toISOString();
+          var today = D.formatDateInTz(new Date(), tz);
+          var suggestedTheme = gender === 'male' ? 'theme_a' : 'theme_b';
+          var userRow = {
+            id: userId,
+            user_id: userId,
+            full_name: fullName,
+            dob: dob,
+            age: D.calculateAgeFromDob(dob),
+            mobile: mobile,
+            gender: gender,
+            email: email,
+            password_hash: hash,
+            theme_preset: suggestedTheme,
+            dark_mode: 'false',
+            timezone: tz,
+            profile_picture: String(payload.profile_picture || D.getDefaultAvatar(gender, suggestedTheme)),
+            goals_json: JSON.stringify(D.DEFAULT_GOALS),
+            privacy_json: JSON.stringify(D.DEFAULT_PRIVACY),
+            apps_script_url: D.DEFAULT_APPS_SCRIPT_URL,
+            created_at: now,
+            updated_at: now,
+          };
+          db.Users.push(userRow);
+
+          D.PREDEFINED_HABITS.forEach(function (h, idx) {
+            db.Custom_Habits.push({
+              id: 'hab_' + userId + '_' + (idx + 1),
+              user_id: userId,
+              date: today,
+              title: h.title,
+              category: h.category,
+              target_time: h.target_time,
+              is_predefined: 'true',
+              active: 'true',
+              created_at: now,
+              updated_at: now,
+            });
+          });
+
+          D.PREDEFINED_REMINDERS.forEach(function (n, idx) {
+            db.Notifications.push({
+              id: 'not_' + userId + '_' + (idx + 1),
+              user_id: userId,
+              date: today,
+              reminder_key: n.reminder_key,
+              title: n.title,
+              time: n.time,
+              enabled: 'true',
+              frequency: n.frequency,
+              channel: 'browser',
+              created_at: now,
+              updated_at: now,
+            });
+          });
+
+          saveDb(db);
+          saveSessionLocal(userId, true);
+          return {
+            token: 'local_' + userId,
+            user: serializeUser(userRow),
+            passkeys: [],
+          };
+        });
+      });
+    },
+
+    logout: function () {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/auth/logout', { method: 'POST' }).catch(function () {});
+        }
+        clearSessionLocal();
+        return { ok: true };
+      }).then(function () {
+        memoryToken = null;
+      });
+    },
+
+    forgotPassword: function (email) {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/auth/forgot-password', {
+            method: 'POST',
+            body: JSON.stringify({ email: email }),
+          });
+        }
+        var norm = String(email || '').trim().toLowerCase();
+        if (!norm || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(norm)) {
+          return Promise.reject(new Error('Please provide a valid email address.'));
+        }
+        var db = loadDb();
+        var userRow = db.Users.find(function (u) { return String(u.email).trim().toLowerCase() === norm; });
+        if (!userRow) {
+          return {
+            ok: true,
+            message: 'If an account matches this email, a verification code has been generated.',
+          };
+        }
+        var code = String(Math.floor(100000 + Math.random() * 900000));
+        var resets = loadJsonMap(RESET_KEY, {});
+        resets[norm] = { code: code, exp: Date.now() + 15 * 60 * 1000 };
+        saveJsonMap(RESET_KEY, resets);
+        return {
+          ok: true,
+          message: 'A 6-digit password reset code is ready.',
+          verificationCode: code,
+        };
+      });
+    },
+
+    resetPassword: function (email, code, newPassword) {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/auth/reset-password', {
+            method: 'POST',
+            body: JSON.stringify({ email: email, code: code, new_password: newPassword }),
+          });
+        }
+        var norm = String(email || '').trim().toLowerCase();
+        if (!norm || !code || String(newPassword || '').length < 6) {
+          return Promise.reject(new Error('Valid email, 6-digit code, and password (min 6 chars) required.'));
+        }
+        var resets = loadJsonMap(RESET_KEY, {});
+        var entry = resets[norm];
+        if (!entry || entry.code !== String(code).trim() || Date.now() > entry.exp) {
+          return Promise.reject(new Error('Invalid or expired reset code.'));
+        }
+        var db = loadDb();
+        var userRow = db.Users.find(function (u) { return String(u.email).trim().toLowerCase() === norm; });
+        if (!userRow) return Promise.reject(new Error('Account not found.'));
+        var salt = D.uid('slt');
+        return hashPasswordLocal(newPassword, salt).then(function (hash) {
+          userRow.password_hash = hash;
+          userRow.updated_at = new Date().toISOString();
+          delete resets[norm];
+          saveJsonMap(RESET_KEY, resets);
+          saveDb(db);
+          return { ok: true, message: 'Password updated successfully.' };
+        });
+      });
+    },
+
+    updateProfile: function (patch) {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/auth/profile', {
+            method: 'PATCH',
+            body: JSON.stringify(patch),
+          });
+        }
+        var userId = getSessionUserIdLocal();
+        var db = loadDb();
+        var userRow = db.Users.find(function (u) { return String(u.user_id) === String(userId); });
+        if (!userRow) return Promise.reject(new Error('User not found.'));
+
+        if (patch.full_name !== undefined) userRow.full_name = String(patch.full_name).trim();
+        if (patch.dob !== undefined) {
+          userRow.dob = String(patch.dob).trim();
+          userRow.age = D.calculateAgeFromDob(userRow.dob);
+        }
+        if (patch.mobile !== undefined) userRow.mobile = String(patch.mobile).trim();
+        if (patch.gender !== undefined) userRow.gender = patch.gender;
+        if (patch.theme_preset !== undefined) userRow.theme_preset = patch.theme_preset;
+        if (patch.dark_mode !== undefined) userRow.dark_mode = patch.dark_mode ? 'true' : 'false';
+        if (patch.timezone !== undefined) userRow.timezone = patch.timezone || 'Asia/Kolkata';
+        if (patch.profile_picture !== undefined) userRow.profile_picture = patch.profile_picture || '';
+        if (patch.goals !== undefined) userRow.goals_json = JSON.stringify(patch.goals);
+        if (patch.privacy !== undefined) userRow.privacy_json = JSON.stringify(patch.privacy);
+        if (patch.apps_script_url !== undefined) userRow.apps_script_url = patch.apps_script_url;
+        userRow.updated_at = new Date().toISOString();
+        saveDb(db);
+        return { user: serializeUser(userRow) };
+      });
+    },
+
+    deleteAccount: function () {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/auth/account', { method: 'DELETE' });
+        }
+        var userId = getSessionUserIdLocal();
+        var db = loadDb();
+        D.WORKSHEET_NAMES.forEach(function (sheet) {
+          db[sheet] = (db[sheet] || []).filter(function (r) {
+            return String(r.user_id) !== String(userId);
+          });
+        });
+        saveDb(db);
+        var pks = loadJsonMap(PASSKEYS_KEY, []).filter(function (p) {
+          return String(p.userId) !== String(userId);
+        });
+        saveJsonMap(PASSKEYS_KEY, pks);
+        clearSessionLocal();
+        return { ok: true };
+      }).then(function () {
+        memoryToken = null;
+      });
+    },
+
+    registerPasskey: function (user, deviceName) {
+      return probeServer().then(function (srv) {
+        if (!global.PublicKeyCredential || !navigator.credentials) {
+          throw new Error('Biometric passkeys are not supported in this browser.');
+        }
+        if (srv) {
+          return apiFetch('./api/auth/webauthn/register-options', { method: 'POST', body: '{}' })
+            .then(function (opts) {
+              var b64uToBuf = function (s) {
+                var pad = '='.repeat((4 - (s.length % 4)) % 4);
+                var raw = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/'));
+                var bytes = new Uint8Array(raw.length);
+                for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+                return bytes.buffer;
+              };
+              var bufToB64u = function (buf) {
+                var bytes = new Uint8Array(buf);
+                var str = '';
+                for (var i = 0; i < bytes.byteLength; i++) str += String.fromCharCode(bytes[i]);
+                return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+              };
+              return navigator.credentials.create({
+                publicKey: {
+                  challenge: b64uToBuf(opts.challenge),
+                  rp: opts.rp,
+                  user: {
+                    id: b64uToBuf(opts.user.id),
+                    name: opts.user.name,
+                    displayName: opts.user.displayName,
+                  },
+                  pubKeyCredParams: [{ alg: -7, type: 'public-key' }, { alg: -257, type: 'public-key' }],
+                  authenticatorSelection: { userVerification: 'preferred', residentKey: 'preferred' },
+                  timeout: 60000,
+                },
+              }).then(function (cred) {
+                if (!cred) throw new Error('Passkey creation cancelled.');
+                return apiFetch('./api/auth/webauthn/register-verify', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    id: cred.id,
+                    clientDataJSON: bufToB64u(cred.response.clientDataJSON),
+                    deviceName: deviceName || navigator.platform || 'Biometric Device',
+                  }),
+                });
+              });
+            });
+        }
+        // Local WebAuthn passkey on static hosting
+        var challenge = new Uint8Array(32);
+        global.crypto.getRandomValues(challenge);
+        var uidBytes = strToUtf8Bytes(user.user_id);
+        return navigator.credentials.create({
+          publicKey: {
+            challenge: challenge,
+            rp: { name: 'Healthy Life', id: window.location.hostname || 'localhost' },
+            user: { id: uidBytes, name: user.email, displayName: user.full_name },
+            pubKeyCredParams: [{ alg: -7, type: 'public-key' }, { alg: -257, type: 'public-key' }],
+            authenticatorSelection: { userVerification: 'preferred', residentKey: 'preferred' },
+            timeout: 60000,
+          },
+        }).then(function (cred) {
+          if (!cred) throw new Error('Passkey creation cancelled.');
+          var pks = loadJsonMap(PASSKEYS_KEY, []);
+          pks.push({
+            id: cred.id,
+            userId: user.user_id,
+            email: user.email,
+            deviceName: deviceName || navigator.platform || 'Biometric Device',
+            createdAt: new Date().toISOString(),
+          });
+          saveJsonMap(PASSKEYS_KEY, pks);
+          return { ok: true, passkeys: getUserPasskeysLocal(user.user_id) };
+        });
+      });
+    },
+
+    loginWithPasskey: function (email) {
+      return probeServer().then(function (srv) {
+        if (!global.PublicKeyCredential || !navigator.credentials) {
+          throw new Error('Biometric authentication is not supported on this device or browser.');
+        }
+        var b64uToBuf = function (s) {
+          var pad = '='.repeat((4 - (s.length % 4)) % 4);
+          var raw = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/'));
+          var bytes = new Uint8Array(raw.length);
+          for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+          return bytes.buffer;
+        };
+        var bufToB64u = function (buf) {
+          var bytes = new Uint8Array(buf);
+          var str = '';
+          for (var i = 0; i < bytes.byteLength; i++) str += String.fromCharCode(bytes[i]);
+          return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        };
+
+        if (srv) {
+          return apiFetch('./api/auth/webauthn/login-options', {
+            method: 'POST',
+            body: JSON.stringify({ email: email }),
+          }).then(function (opts) {
+            return navigator.credentials.get({
+              publicKey: {
+                challenge: b64uToBuf(opts.challenge),
+                rpId: opts.rpId,
+                allowCredentials: (opts.allowCredentials || []).map(function (c) {
+                  return { id: b64uToBuf(c.id), type: 'public-key' };
+                }),
+                userVerification: 'preferred',
+                timeout: 60000,
+              },
+            }).then(function (assertion) {
+              if (!assertion) throw new Error('Biometric verification cancelled.');
+              return apiFetch('./api/auth/webauthn/login-verify', {
+                method: 'POST',
+                body: JSON.stringify({
+                  id: assertion.id,
+                  clientDataJSON: bufToB64u(assertion.response.clientDataJSON),
+                }),
+              }).then(function (res) {
+                memoryToken = res.token;
+                return res;
+              });
+            });
+          });
+        }
+
+        var allPks = loadJsonMap(PASSKEYS_KEY, []);
+        var filtered = email
+          ? allPks.filter(function (p) { return p.email.toLowerCase() === String(email).trim().toLowerCase(); })
+          : allPks;
+        if (filtered.length === 0) {
+          return Promise.reject(new Error('No matching passkey registered on this browser.'));
+        }
+        var challenge = new Uint8Array(32);
+        global.crypto.getRandomValues(challenge);
+        return navigator.credentials.get({
+          publicKey: {
+            challenge: challenge,
+            rpId: window.location.hostname || 'localhost',
+            allowCredentials: filtered.map(function (p) { return { id: b64uToBuf(p.id), type: 'public-key' }; }),
+            userVerification: 'preferred',
+            timeout: 60000,
+          },
+        }).then(function (assertion) {
+          if (!assertion) throw new Error('Biometric verification cancelled.');
+          var matched = allPks.find(function (p) { return p.id === assertion.id; });
+          if (!matched) throw new Error('Passkey not recognized.');
+          var db = loadDb();
+          var userRow = db.Users.find(function (u) { return String(u.user_id) === String(matched.userId); });
+          if (!userRow) throw new Error('Associated account not found.');
+          saveSessionLocal(userRow.user_id, true);
+          return {
+            token: 'local_' + userRow.user_id,
+            user: serializeUser(userRow),
+            passkeys: getUserPasskeysLocal(userRow.user_id),
+          };
+        });
+      });
+    },
+
+    removePasskey: function (id) {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/auth/webauthn/' + encodeURIComponent(id), { method: 'DELETE' });
+        }
+        var userId = getSessionUserIdLocal();
+        var next = loadJsonMap(PASSKEYS_KEY, []).filter(function (p) {
+          return !(String(p.userId) === String(userId) && String(p.id) === String(id));
+        });
+        saveJsonMap(PASSKEYS_KEY, next);
+        return { ok: true, passkeys: getUserPasskeysLocal(userId) };
+      });
+    },
+
+    getRecords: function (sheet, date) {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          var qs = date ? '?date=' + encodeURIComponent(date) : '';
+          return apiFetch('./api/records/' + sheet + qs);
+        }
+        var userId = getSessionUserIdLocal();
+        var db = loadDb();
+        var rows = getUserRowsLocal(db, sheet, userId);
+        if (date) rows = rows.filter(function (r) { return r.date === date; });
+        return { records: rows };
+      });
+    },
+
+    createRecord: function (sheet, body) {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/records/' + sheet, {
+            method: 'POST',
+            body: JSON.stringify(body),
+          });
+        }
+        var userId = getSessionUserIdLocal();
+        var db = loadDb();
+        var userRow = db.Users.find(function (u) { return String(u.user_id) === String(userId); });
+        var tz = (userRow && userRow.timezone) || 'Asia/Kolkata';
+        var now = new Date().toISOString();
+        var date = String(body.date || D.formatDateInTz(new Date(), tz));
+        var rec = Object.assign({
+          id: D.uid(sheet.slice(0, 3).toLowerCase()),
+          user_id: userId,
+          date: date,
+          created_at: now,
+          updated_at: now,
+        }, body);
+
+        if (sheet === 'Body_Tracking') {
+          var h = Number(rec.height_cm) || 170;
+          var w = Number(rec.weight_kg) || 68;
+          rec.bmi = Math.round((w / ((h / 100) * (h / 100))) * 10) / 10;
+        }
+        if (sheet === 'Sleep_Tracking') {
+          rec.duration_min = rec.duration_min != null ? Number(rec.duration_min) : D.calculateSleepMinutes(rec.bedtime, rec.wakeup_time);
+        }
+        if (sheet === 'Custom_Habits') {
+          rec.is_predefined = 'false';
+          rec.active = 'true';
+        }
+        if (sheet === 'Daily_Activities') {
+          rec.completed = body.completed ? 'true' : 'false';
+        }
+        if (sheet === 'Notifications') {
+          rec.reminder_key = body.reminder_key || ('custom_' + Date.now());
+          rec.enabled = body.enabled === false ? 'false' : 'true';
+        }
+
+        db[sheet].push(rec);
+        saveDb(db);
+        return { record: rec };
+      });
+    },
+
+    updateRecord: function (sheet, id, patch) {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/records/' + sheet + '/' + encodeURIComponent(id), {
+            method: 'PATCH',
+            body: JSON.stringify(patch),
+          });
+        }
+        var userId = getSessionUserIdLocal();
+        var db = loadDb();
+        var row = (db[sheet] || []).find(function (r) {
+          return String(r.id) === String(id) && String(r.user_id) === String(userId);
+        });
+        if (!row) return Promise.reject(new Error('Record not found.'));
+        Object.keys(patch || {}).forEach(function (k) {
+          if (k === 'id' || k === 'user_id' || k === 'created_at') return;
+          if (k === 'completed' || k === 'enabled' || k === 'active') {
+            row[k] = patch[k] ? 'true' : 'false';
+          } else {
+            row[k] = patch[k];
+          }
+        });
+        row.updated_at = new Date().toISOString();
+        saveDb(db);
+        return { record: row };
+      });
+    },
+
+    deleteRecord: function (sheet, id) {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/records/' + sheet + '/' + encodeURIComponent(id), { method: 'DELETE' });
+        }
+        var userId = getSessionUserIdLocal();
+        var db = loadDb();
+        db[sheet] = (db[sheet] || []).filter(function (r) {
+          return !(String(r.id) === String(id) && String(r.user_id) === String(userId));
+        });
+        saveDb(db);
+        return { ok: true };
+      });
+    },
+
+    getDashboard: function (date) {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/dashboard?date=' + encodeURIComponent(date));
+        }
+        var userId = getSessionUserIdLocal();
+        var db = loadDb();
+        var userRow = db.Users.find(function (u) { return String(u.user_id) === String(userId); });
+        if (!userRow) return Promise.reject(new Error('User not found.'));
+        return { summary: computeDashboardLocal(db, userId, date, userRow) };
+      });
+    },
+
+    getReports: function (range, anchorDate) {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/reports?range=' + encodeURIComponent(range) + '&date=' + encodeURIComponent(anchorDate));
+        }
+        var userId = getSessionUserIdLocal();
+        var db = loadDb();
+        var userRow = db.Users.find(function (u) { return String(u.user_id) === String(userId); });
+        if (!userRow) return Promise.reject(new Error('User not found.'));
+        var daysCount = range === 'monthly' ? 30 : range === 'weekly' ? 7 : 1;
+        var days = [];
+        var cursor = new Date(anchorDate + 'T12:00:00Z');
+        for (var i = 0; i < daysCount; i++) {
+          days.push(computeDashboardLocal(db, userId, cursor.toISOString().slice(0, 10), userRow));
+          cursor.setUTCDate(cursor.getUTCDate() - 1);
+        }
+        days.reverse();
+
+        // Persist Daily_Reports snapshot locally as well
+        var snap = days[days.length - 1];
+        if (snap) {
+          var existing = db.Daily_Reports.find(function (r) {
+            return String(r.user_id) === String(userId) && r.date === anchorDate;
+          });
+          var meals = [];
+          if (snap.mealsStatus.breakfast) meals.push('Breakfast');
+          if (snap.mealsStatus.lunch) meals.push('Lunch');
+          if (snap.mealsStatus.dinner) meals.push('Dinner');
+          var payload = {
+            completion_pct: snap.completionPct,
+            water_ml: snap.waterMl,
+            exercise_min: snap.exerciseMin,
+            protein_g: snap.proteinG,
+            fruit_servings: snap.fruitServings,
+            veg_servings: snap.vegServings,
+            added_sugar_g: snap.addedSugarG,
+            sleep_min: snap.sleepMin,
+            habits_done: snap.habitsDone,
+            habits_total: snap.habitsTotal,
+            weight_kg: snap.latestWeightKg != null ? snap.latestWeightKg : '',
+            meals_logged: meals.join(', '),
+            summary_json: JSON.stringify(snap),
+            updated_at: new Date().toISOString(),
+          };
+          if (existing) {
+            Object.assign(existing, payload);
+          } else {
+            db.Daily_Reports.push(Object.assign({
+              id: D.uid('rep'),
+              user_id: userId,
+              date: anchorDate,
+              created_at: new Date().toISOString(),
+            }, payload));
+          }
+          saveDb(db);
+        }
+
+        return { range: range, anchorDate: anchorDate, days: days };
+      });
+    },
+
+    exportExcel: function (user) {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          window.location.href = './api/excel/export';
+          return true;
+        }
+        if (!global.XLSX) {
+          throw new Error('Excel library still loading. Please try again in a moment.');
+        }
+        var db = loadDb();
+        var userId = user.user_id;
+        var wb = global.XLSX.utils.book_new();
+        D.WORKSHEET_NAMES.forEach(function (sheetName) {
+          var rows = getUserRowsLocal(db, sheetName, userId).map(function (r) {
+            if (sheetName === 'Users') {
+              var copy = Object.assign({}, r);
+              delete copy.password_hash;
+              return copy;
+            }
+            return r;
+          });
+          var ws = rows.length
+            ? global.XLSX.utils.json_to_sheet(rows)
+            : global.XLSX.utils.aoa_to_sheet([['id', 'user_id', 'date']]);
+          global.XLSX.utils.book_append_sheet(wb, ws, sheetName);
+        });
+        var safeName = String(user.full_name || 'user').replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase();
+        var today = D.formatDateInTz(new Date(), user.timezone || 'Asia/Kolkata');
+        global.XLSX.writeFile(wb, 'healthy_life_' + safeName + '_' + today + '.xlsx');
+        return true;
+      });
+    },
+
+    importExcelFile: function (file, user) {
+      return probeServer().then(function (srv) {
+        return new Promise(function (resolve, reject) {
+          var reader = new FileReader();
+          if (srv) {
+            reader.onload = function () {
+              apiFetch('./api/excel/import', {
+                method: 'POST',
+                body: JSON.stringify({ fileBase64: reader.result }),
+              }).then(resolve).catch(reject);
+            };
+            reader.onerror = function () { reject(new Error('Could not read Excel file.')); };
+            reader.readAsDataURL(file);
+            return;
+          }
+          reader.onload = function () {
+            try {
+              if (!global.XLSX) throw new Error('Excel parser unavailable.');
+              var wb = global.XLSX.read(new Uint8Array(reader.result), { type: 'array' });
+              var db = loadDb();
+              var counts = {};
+              D.WORKSHEET_NAMES.forEach(function (sheetName) {
+                if (sheetName === 'Users') return;
+                var ws = wb.Sheets[sheetName];
+                if (!ws) return;
+                var rows = global.XLSX.utils.sheet_to_json(ws, { defval: '' });
+                var added = 0;
+                var existingIds = {};
+                db[sheetName].forEach(function (r) { existingIds[String(r.id)] = true; });
+                rows.forEach(function (row) {
+                  var rowId = String(row.id || D.uid(sheetName.slice(0, 3).toLowerCase()));
+                  if (!existingIds[rowId]) {
+                    db[sheetName].push(Object.assign({}, row, { id: rowId, user_id: user.user_id }));
+                    existingIds[rowId] = true;
+                    added++;
+                  }
+                });
+                counts[sheetName] = added;
+              });
+              saveDb(db);
+              resolve({ ok: true, importedCounts: counts });
+            } catch (err) {
+              reject(err);
+            }
+          };
+          reader.onerror = function () { reject(new Error('Failed to read Excel file.')); };
+          reader.readAsArrayBuffer(file);
+        });
+      });
+    },
+
+    getAppsScriptInfo: function () {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/sheets/apps-script').catch(function () {
+            return { code: D.GOOGLE_APPS_SCRIPT_CODE, defaultUrl: D.DEFAULT_APPS_SCRIPT_URL };
+          });
+        }
+        return { code: D.GOOGLE_APPS_SCRIPT_CODE, defaultUrl: D.DEFAULT_APPS_SCRIPT_URL };
+      });
+    },
+
+    syncGoogleSheets: function (user, appsScriptUrl, secret) {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/sheets/sync', {
+            method: 'POST',
+            body: JSON.stringify({ apps_script_url: appsScriptUrl, secret: secret }),
+          });
+        }
+        if (!appsScriptUrl || appsScriptUrl.indexOf('https://script.google.com/') !== 0) {
+          return Promise.reject(new Error('Please provide a valid deployed Google Apps Script Web App URL (https://script.google.com/...).'));
+        }
+        var db = loadDb();
+        var sheets = {};
+        D.WORKSHEET_NAMES.forEach(function (name) {
+          sheets[name] = getUserRowsLocal(db, name, user.user_id).map(function (r) {
+            if (name === 'Users') {
+              var c = Object.assign({}, r);
+              delete c.password_hash;
+              if (typeof c.profile_picture === 'string' && c.profile_picture.length > 40000) {
+                c.profile_picture = '[uploaded-avatar]';
+              }
+              return c;
+            }
+            return r;
+          });
+        });
+
+        // text/plain avoids CORS preflight on Google Apps Script Web Apps
+        return fetch(appsScriptUrl, {
+          method: 'POST',
+          redirect: 'follow',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'syncAll',
+            userId: user.user_id,
+            secret: secret || '',
+            sheets: sheets,
+          }),
+        })
+          .then(function (res) { return res.text(); })
+          .then(function (txt) {
+            var parsed = null;
+            try { parsed = JSON.parse(txt); } catch (e) { parsed = { ok: true, raw: txt }; }
+            if (parsed && parsed.ok === false) throw new Error(parsed.error || 'Apps Script rejected sync.');
+            return { ok: true, result: parsed };
+          });
+      });
+    },
+
+    downloadAndroidProjectZip: function (appUrl) {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          window.location.href = './api/android/project.zip?appUrl=' + encodeURIComponent(appUrl);
+          return true;
+        }
+        var blob = buildLocalZipBlob(buildAndroidFilesList(appUrl));
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = 'healthy-life-android-project.zip';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+        return true;
+      });
+    },
+  };
+
+  global.HLStorage = HLStorage;
+})(window);

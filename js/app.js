@@ -1,0 +1,1853 @@
+(function (global, $) {
+  'use strict';
+
+  var D = global.HLData;
+  var S = global.HLStorage;
+  var C = global.HLCharts;
+  var P = global.HLPages;
+
+  function detectStandalone() {
+    try {
+      return Boolean(
+        (global.matchMedia && global.matchMedia('(display-mode: standalone)').matches) ||
+        global.navigator.standalone === true
+      );
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function detectIOS() {
+    try {
+      return /iPad|iPhone|iPod/.test(navigator.userAgent) && !global.MSStream;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function defaultAppUrl() {
+    if (
+      typeof window !== 'undefined' &&
+      window.location &&
+      window.location.origin &&
+      window.location.origin.indexOf('localhost') === -1 &&
+      String(window.location.protocol).indexOf('http') === 0
+    ) {
+      return window.location.origin + String(window.location.pathname || '').replace(/index\.html$/, '').replace(/\/$/, '');
+    }
+    return D.SHARED_PUBLIC_URL;
+  }
+
+  var state = {
+    loading: true,
+    busy: false,
+    user: null,
+    passkeys: [],
+    authScreen: 'login',
+    previewTheme: 'theme_b',
+    previewDark: false,
+    showLoginPass: false,
+    forgotCodeIssued: '',
+    loginDraft: { email: '', password: '', remember: true },
+    regDraft: {
+      full_name: '',
+      dob: '',
+      mobile: '',
+      gender: 'female',
+      email: '',
+      password: '',
+      confirm_password: '',
+      profile_picture: '',
+    },
+    forgotDraft: { email: '', code: '', newPassword: '' },
+
+    activePage: 'dashboard',
+    selectedDate: D.formatDateInTz(new Date(), 'Asia/Kolkata'),
+    drawerOpen: false,
+    showWelcomeModal: false,
+    showAndroidModal: false,
+    androidTargetUrl: defaultAppUrl(),
+
+    summary: null,
+    weeklyTrend: [],
+    mealIdeaIdx: 0,
+
+    activities: [],
+    activitiesFilter: 'All',
+    activitiesQuery: '',
+
+    waterRecords: [],
+    waterDraft: { ml: 300, time: D.getCurrentHhmm('Asia/Kolkata'), notes: '' },
+
+    exerciseRecords: [],
+    exerciseSummaryTab: 'daily',
+    exerciseDraft: {
+      category: 'Walking',
+      customName: '',
+      startTime: '06:30',
+      endTime: '07:05',
+      durationOverride: '',
+      caloriesInput: '',
+      intensity: 'Moderate',
+      notes: '',
+    },
+
+    foodRecords: [],
+    activeMeal: 'Breakfast',
+    showCustomFoodForm: false,
+    nutritionDiet: 'All',
+    nutritionCategory: 'All',
+    nutritionSearch: '',
+    customFoodDraft: {
+      foodName: '',
+      category: D.FOOD_CATEGORIES[0],
+      dietType: 'Vegetarian',
+      quantity: '1',
+      unit: 'serving',
+      mealTime: '09:00',
+      calories: '220',
+      protein: '8',
+      carbs: '30',
+      fat: '6',
+      fibre: '4',
+      fruitServings: '0',
+      vegServings: '1',
+      addedSugar: '0',
+      naturalSugar: '0',
+      sugarSource: 'none',
+    },
+
+    dailyActivitiesRaw: [],
+    sleepRecords: [],
+    sleepChartTab: 'weekly',
+    sleepDraft: { bedtime: '22:30', wakeup: '06:30', quality: 'Good', interruptions: '0', notes: '' },
+
+    habits: [],
+    editingHabitId: null,
+    editHabitTitle: '',
+    habitNoteDrafts: {},
+
+    bodyRecords: [],
+    bodyDraft: { heightCm: '170', weightKg: '68', waistCm: '', chestCm: '', hipCm: '', armCm: '', notes: '' },
+
+    reportsRange: 'daily',
+    reportDays: [],
+    shareFields: D.SHARE_FIELDS.reduce(function (acc, f) {
+      acc[f.key] = Boolean(f.defaultOn);
+      return acc;
+    }, {}),
+
+    reminders: [],
+    profileDraft: {
+      full_name: '',
+      dob: '',
+      mobile: '',
+      gender: 'female',
+      profile_picture: '',
+      goals: Object.assign({}, D.DEFAULT_GOALS),
+    },
+    showAppsScriptCode: false,
+    appsScriptCode: D.GOOGLE_APPS_SCRIPT_CODE,
+
+    deferredPrompt: null,
+    pwa: {
+      isInstallable: false,
+      isInstalled: detectStandalone(),
+      isIOS: detectIOS(),
+    },
+  };
+
+  var toastSeq = 0;
+  var lastNotifMinute = '';
+  var reminderTimer = null;
+
+  // ── TOASTS & ACCESSIBLE CONFIRMATION MODAL ─────────────────────────────────
+  function notify(message, tone) {
+    tone = tone || 'success';
+    var $root = $('#hl-toast-root');
+    if (!$root.length) return;
+    var id = 'hl_toast_' + (++toastSeq);
+    var iconName = tone === 'error' ? 'alertCircle' : tone === 'info' ? 'info' : 'checkCircle';
+    var $el = $(
+      '<div id="' + id + '" class="hl-toast hl-toast-' + tone + '">' +
+        '<span class="flex-shrink-0">' + D.iconSvg(iconName, 16) + '</span>' +
+        '<span class="flex-grow-1">' + D.escapeHtml(message) + '</span>' +
+        '<button type="button" class="btn p-0 border-0 bg-transparent text-white opacity-75" aria-label="Dismiss notification">' +
+          D.iconSvg('x', 14) +
+        '</button>' +
+      '</div>'
+    );
+    $el.find('button').on('click', function () {
+      $el.fadeOut(160, function () { $el.remove(); });
+    });
+    $root.append($el);
+    setTimeout(function () {
+      $el.fadeOut(200, function () { $el.remove(); });
+    }, 4200);
+  }
+
+  function confirmModal(opts) {
+    opts = opts || {};
+    return new Promise(function (resolve) {
+      var $modalRoot = $('#hl-modal-root');
+      var prevHtml = $modalRoot.html();
+      var html = (
+        '<div class="hl-backdrop-modal" id="hl-confirm-backdrop">' +
+          '<div role="dialog" aria-modal="true" class="hl-modal-panel p-4 d-flex flex-column gap-3" style="max-width:26rem;">' +
+            '<div class="d-flex align-items-start gap-3">' +
+              '<div class="rounded-3 d-flex align-items-center justify-content-center flex-shrink-0" style="width:40px;height:40px;background:rgba(225,29,72,0.12);color:#e11d48;">' +
+                D.iconSvg('alertCircle', 20) +
+              '</div>' +
+              '<div>' +
+                '<h3 class="font-display fw-bold mb-1" style="font-size:1.05rem;">' + D.escapeHtml(opts.title || 'Confirm Action') + '</h3>' +
+                '<p class="text-muted-hl mb-0" style="font-size:0.875rem;">' + D.escapeHtml(opts.message || 'Are you sure you want to proceed?') + '</p>' +
+              '</div>' +
+            '</div>' +
+            '<div class="d-flex justify-content-end gap-2 pt-2">' +
+              '<button type="button" id="hl-confirm-cancel" class="hl-btn-outline" style="min-height:40px;font-size:13px;">' + D.escapeHtml(opts.cancelLabel || 'Cancel') + '</button>' +
+              '<button type="button" id="hl-confirm-ok" class="hl-btn-danger" style="min-height:40px;font-size:13px;">' + D.escapeHtml(opts.confirmLabel || 'Confirm') + '</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>'
+      );
+      $modalRoot.html(html);
+
+      function cleanup(ans) {
+        $modalRoot.html(prevHtml);
+        resolve(ans);
+      }
+
+      $('#hl-confirm-cancel').on('click', function () { cleanup(false); });
+      $('#hl-confirm-ok').on('click', function () { cleanup(true); });
+      $('#hl-confirm-backdrop').on('click', function (e) {
+        if (e.target === this) cleanup(false);
+      });
+    });
+  }
+
+  function resizeImageToDataUrl(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        var img = new Image();
+        img.onload = function () {
+          try {
+            var size = 256;
+            var canvas = document.createElement('canvas');
+            canvas.width = size;
+            canvas.height = size;
+            var ctx = canvas.getContext('2d');
+            var minDim = Math.min(img.width, img.height);
+            var sx = (img.width - minDim) / 2;
+            var sy = (img.height - minDim) / 2;
+            ctx.drawImage(img, sx, sy, minDim, minDim, 0, 0, size, size);
+            resolve(canvas.toDataURL('image/jpeg', 0.85));
+          } catch (err) {
+            resolve(reader.result);
+          }
+        };
+        img.onerror = function () { resolve(reader.result); };
+        img.src = reader.result;
+      };
+      reader.onerror = function () { reject(new Error('Could not read image file.')); };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function copyToClipboard(text, successMsg) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        notify(successMsg || 'Copied to clipboard!', 'success');
+      }).catch(function () {
+        fallbackCopy(text, successMsg);
+      });
+    } else {
+      fallbackCopy(text, successMsg);
+    }
+  }
+
+  function fallbackCopy(text, successMsg) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+      notify(successMsg || 'Copied to clipboard!', 'success');
+    } catch (e) {
+      notify('Unable to copy automatically.', 'error');
+    }
+    ta.remove();
+  }
+
+  // ── THEME & RENDER PIPELINE ────────────────────────────────────────────────
+  function applyActiveTheme() {
+    if (state.user) {
+      D.applyThemeToDocument(state.user.theme_preset, state.user.dark_mode);
+    } else {
+      D.applyThemeToDocument(state.previewTheme, state.previewDark);
+    }
+  }
+
+  function syncProfileDraftFromUser() {
+    if (!state.user) return;
+    state.profileDraft = {
+      full_name: state.user.full_name || '',
+      dob: state.user.dob || '',
+      mobile: state.user.mobile || '',
+      gender: state.user.gender || 'other',
+      profile_picture: state.user.profile_picture || '',
+      goals: Object.assign({}, D.DEFAULT_GOALS, state.user.goals || {}),
+    };
+  }
+
+  function rebuildActivitiesList() {
+    var d = state.selectedDate;
+    var items = [];
+
+    (state.waterRecords || []).filter(function (r) { return r.date === d; }).forEach(function (r) {
+      items.push({
+        id: r.id,
+        sheet: 'Water_Tracking',
+        module: 'Water',
+        title: 'Drank ' + r.amount_ml + ' ml water',
+        detail: r.notes || 'Hydration log',
+        time: r.time || '08:00',
+        date: r.date,
+      });
+    });
+
+    (state.exerciseRecords || []).filter(function (r) { return r.date === d; }).forEach(function (r) {
+      items.push({
+        id: r.id,
+        sheet: 'Exercise_Tracking',
+        module: 'Exercise',
+        title: r.activity_name + ' (' + r.duration_min + ' min)',
+        detail: (r.intensity || 'Moderate') + ' · ~' + r.calories_est + ' kcal' + (r.notes ? ' · ' + r.notes : ''),
+        time: r.start_time || '07:00',
+        date: r.date,
+      });
+    });
+
+    (state.foodRecords || []).filter(function (r) { return r.date === d; }).forEach(function (r) {
+      items.push({
+        id: r.id,
+        sheet: 'Food_Tracking',
+        module: 'Nutrition',
+        title: r.food_name + ' (' + r.meal_type + ')',
+        detail: r.calories + ' kcal · ' + r.protein_g + 'g P · ' + r.fibre_g + 'g Fib',
+        time: r.meal_time || '12:00',
+        date: r.date,
+      });
+    });
+
+    (state.sleepRecords || []).filter(function (r) { return r.date === d; }).forEach(function (r) {
+      items.push({
+        id: r.id,
+        sheet: 'Sleep_Tracking',
+        module: 'Sleep',
+        title: 'Sleep · ' + (Number(r.duration_min || 0) / 60).toFixed(1) + ' hrs (' + r.quality + ')',
+        detail: r.bedtime + ' → ' + r.wakeup_time + (r.notes ? ' · ' + r.notes : ''),
+        time: r.wakeup_time || '06:30',
+        date: r.date,
+      });
+    });
+
+    var habitTitleMap = {};
+    (state.habits || []).forEach(function (h) { habitTitleMap[String(h.id)] = h.title; });
+
+    (state.dailyActivitiesRaw || []).forEach(function (r) {
+      if (r.date !== d) return;
+      var done = String(r.completed) === 'true' || r.completed === true;
+      if (!done) return;
+      if (r.type === 'habit') {
+        items.push({
+          id: r.id,
+          sheet: 'Daily_Activities',
+          module: 'Habit',
+          title: habitTitleMap[String(r.ref_id)] || 'Daily Habit Completed',
+          detail: r.notes || 'Habit checklist item',
+          time: r.time || '09:00',
+          date: r.date,
+        });
+      } else if (r.type === 'sugar_free') {
+        items.push({
+          id: r.id,
+          sheet: 'Daily_Activities',
+          module: 'Nutrition',
+          title: 'Sugar-Free Day Milestone',
+          detail: 'Marked zero added sweets / sodas',
+          time: r.time || '20:00',
+          date: r.date,
+        });
+      }
+    });
+
+    items.sort(function (a, b) { return String(b.time || '').localeCompare(String(a.time || '')); });
+    state.activities = items;
+  }
+
+  function renderModals() {
+    var html = '';
+    if (state.showAndroidModal) {
+      html += P.renderAndroidModal(state.androidTargetUrl || defaultAppUrl(), state.pwa);
+    } else if (state.showWelcomeModal && state.user) {
+      html += P.renderWelcomeModal(state.user);
+    }
+    $('#hl-modal-root').html(html);
+  }
+
+  function renderApp() {
+    applyActiveTheme();
+    var $root = $('#hl-root');
+
+    if (state.loading) {
+      $root.html(
+        '<div class="hl-dashboard-bg min-vh-100 d-flex flex-column align-items-center justify-content-center gap-3 p-4">' +
+          C.brandMark(54) +
+          '<div class="font-display fw-bold" style="font-size:1.15rem;">Loading Healthy Life...</div>' +
+        '</div>'
+      );
+      renderModals();
+      return;
+    }
+
+    if (!state.user) {
+      $root.html(P.renderAuthView(state));
+      renderModals();
+      return;
+    }
+
+    var pageHtml = P.renderPage(state.activePage, state);
+    $root.html(P.renderShellLayout(state, pageHtml));
+    renderModals();
+  }
+
+  function renderPageOnly() {
+    if (!state.user) {
+      renderApp();
+      return;
+    }
+    var $content = $('#hl-page-content');
+    if ($content.length) {
+      $content.html(P.renderPage(state.activePage, state));
+      renderModals();
+    } else {
+      renderApp();
+    }
+  }
+
+  // ── DATA LOADING ───────────────────────────────────────────────────────────
+  function checkDailyWelcome(user) {
+    if (!user) return;
+    var tz = user.timezone || 'Asia/Kolkata';
+    var today = D.formatDateInTz(new Date(), tz);
+    var key = 'hl_welcome_seen_' + user.user_id + '_' + today;
+    state.showWelcomeModal = !localStorage.getItem(key);
+  }
+
+  function refreshAllData() {
+    if (!state.user) return Promise.resolve();
+    var d = state.selectedDate;
+    return Promise.all([
+      S.getDashboard(d),
+      S.getReports('weekly', d),
+      S.getRecords('Water_Tracking'),
+      S.getRecords('Exercise_Tracking'),
+      S.getRecords('Food_Tracking'),
+      S.getRecords('Sleep_Tracking'),
+      S.getRecords('Body_Tracking'),
+      S.getRecords('Custom_Habits'),
+      S.getRecords('Daily_Activities', d),
+      S.getRecords('Notifications'),
+      S.getReports(state.reportsRange || 'daily', d),
+    ]).then(function (res) {
+      state.summary = res[0] ? res[0].summary : null;
+      state.weeklyTrend = res[1] && res[1].days ? res[1].days : [];
+      state.waterRecords = res[2] ? res[2].records || [] : [];
+      state.exerciseRecords = res[3] ? res[3].records || [] : [];
+      state.foodRecords = res[4] ? res[4].records || [] : [];
+      state.sleepRecords = res[5] ? res[5].records || [] : [];
+      state.bodyRecords = res[6] ? res[6].records || [] : [];
+      state.habits = res[7] ? res[7].records || [] : [];
+      state.dailyActivitiesRaw = res[8] ? res[8].records || [] : [];
+      state.reminders = res[9] ? res[9].records || [] : [];
+      state.reportDays = res[10] && res[10].days ? res[10].days : [];
+
+      if (state.bodyRecords.length > 0 && !state.bodyDraft.waistCm) {
+        var latestBody = state.bodyRecords.slice().sort(function (a, b) {
+          return String(b.date).localeCompare(String(a.date));
+        })[0];
+        if (latestBody) {
+          state.bodyDraft.heightCm = String(latestBody.height_cm || state.bodyDraft.heightCm);
+          state.bodyDraft.weightKg = String(latestBody.weight_kg || state.bodyDraft.weightKg);
+        }
+      }
+      rebuildActivitiesList();
+    });
+  }
+
+  function bootstrap() {
+    S.init()
+      .then(function () { return S.me(); })
+      .then(function (data) {
+        state.user = data.user;
+        state.passkeys = data.passkeys || [];
+        state.selectedDate = D.formatDateInTz(new Date(), state.user.timezone || 'Asia/Kolkata');
+        state.waterDraft.time = D.getCurrentHhmm(state.user.timezone || 'Asia/Kolkata');
+        syncProfileDraftFromUser();
+        checkDailyWelcome(state.user);
+        return refreshAllData();
+      })
+      .catch(function () {
+        state.user = null;
+      })
+      .finally(function () {
+        state.loading = false;
+        renderApp();
+        startReminderLoop();
+      });
+  }
+
+  function startReminderLoop() {
+    if (reminderTimer) clearInterval(reminderTimer);
+    reminderTimer = setInterval(function () {
+      if (!state.user) return;
+      if (state.user.privacy && state.user.privacy.allowLocalReminders === false) return;
+      var hhmm = D.getCurrentHhmm(state.user.timezone || 'Asia/Kolkata');
+      if (hhmm === lastNotifMinute) return;
+      lastNotifMinute = hhmm;
+
+      var dayNum = new Date().getDay();
+      var isWeekday = dayNum >= 1 && dayNum <= 5;
+      var mm = hhmm.slice(3, 5);
+      var hr = Number(hhmm.slice(0, 2));
+
+      (state.reminders || []).forEach(function (r) {
+        var enabled = String(r.enabled) === 'true' || r.enabled === true;
+        if (!enabled) return;
+        var hit = false;
+        if (r.frequency === 'hourly' && mm === '00' && hr >= 7 && hr <= 22) hit = true;
+        else if (r.frequency === 'weekdays' && isWeekday && r.time === hhmm) hit = true;
+        else if (r.frequency === 'daily' && r.time === hhmm) hit = true;
+
+        if (hit) {
+          notify('Reminder: ' + r.title, 'info');
+          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            try {
+              new Notification('Healthy Life Reminder', { body: r.title, icon: './assets/icons/pwa-192x192.png' });
+            } catch (e) {}
+          }
+        }
+      });
+    }, 30000);
+  }
+
+  // ── REPORTS EXPORT HELPERS ─────────────────────────────────────────────────
+  function buildShareLines() {
+    var user = state.user;
+    var range = state.reportsRange || 'daily';
+    var days = state.reportDays || [];
+    var latest = days[days.length - 1];
+    if (!latest) return [];
+    var f = state.shareFields;
+    var lines = [
+      'Healthy Life — ' + range.toUpperCase() + ' Wellness Report (' + user.full_name + ')',
+      'Period: ' + (range === 'daily' ? state.selectedDate : (days[0].date + ' to ' + latest.date)),
+    ];
+    var totalWaterL = (days.reduce(function (s, d) { return s + d.waterMl; }, 0) / 1000).toFixed(2);
+    var totalExMin = days.reduce(function (s, d) { return s + d.exerciseMin; }, 0);
+    var avgCal = Math.round(days.reduce(function (s, d) { return s + d.caloriesIn; }, 0) / Math.max(1, days.length));
+    var avgPro = (days.reduce(function (s, d) { return s + d.proteinG; }, 0) / Math.max(1, days.length)).toFixed(1);
+    var totFruit = days.reduce(function (s, d) { return s + d.fruitServings; }, 0).toFixed(1);
+    var totVeg = days.reduce(function (s, d) { return s + d.vegServings; }, 0).toFixed(1);
+    var avgSugar = (days.reduce(function (s, d) { return s + d.addedSugarG; }, 0) / Math.max(1, days.length)).toFixed(1);
+    var avgSleep = (days.reduce(function (s, d) { return s + d.sleepMin; }, 0) / Math.max(1, days.length) / 60).toFixed(1);
+    var avgScore = Math.round(days.reduce(function (s, d) { return s + d.completionPct; }, 0) / Math.max(1, days.length));
+    var meals = [];
+    if (latest.mealsStatus && latest.mealsStatus.breakfast) meals.push('Breakfast');
+    if (latest.mealsStatus && latest.mealsStatus.lunch) meals.push('Lunch');
+    if (latest.mealsStatus && latest.mealsStatus.dinner) meals.push('Dinner');
+
+    if (f.completion !== false) lines.push('Overall Completion Score: ' + avgScore + '%');
+    if (f.water) lines.push('Water Intake Total: ' + totalWaterL + ' L');
+    if (f.exercise) lines.push('Exercise Total: ' + totalExMin + ' minutes');
+    if (f.meals) lines.push('Meals Logged Today: ' + (meals.length ? meals.join(', ') : 'None') + ' (Est. ' + avgCal + ' kcal/day)');
+    if (f.protein) lines.push('Avg Protein Intake: ' + avgPro + ' g/day');
+    if (f.produce) lines.push('Fruits & Veg Servings: ' + totFruit + ' fruit, ' + totVeg + ' veg');
+    if (f.sugar) lines.push('Avg Added Sugar: ' + avgSugar + ' g/day');
+    if (f.sleep) lines.push('Avg Sleep Duration: ' + avgSleep + ' hrs/night');
+    if (f.habits) lines.push('Habits Completed Today: ' + latest.habitsDone + ' / ' + latest.habitsTotal);
+    if (f.weight && latest.latestWeightKg != null && (!user.privacy || user.privacy.shareWeightInReports !== false)) {
+      lines.push('Latest Weight: ' + latest.latestWeightKg + ' kg');
+    }
+    return lines;
+  }
+
+  function exportReportPdf() {
+    if (!global.jspdf || !global.jspdf.jsPDF) {
+      notify('PDF library still loading. Please try again in a moment.', 'info');
+      return;
+    }
+    var lines = buildShareLines();
+    if (!lines.length) {
+      notify('No report data loaded yet.', 'info');
+      return;
+    }
+    var doc = new global.jspdf.jsPDF({ unit: 'pt', format: 'a4' });
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(18);
+    doc.setTextColor(15, 41, 66);
+    doc.text('Healthy Life — Wellness Report', 48, 56);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(11);
+    doc.setTextColor(71, 85, 105);
+    doc.text('Your Health. Your Habits. Your Better Tomorrow.', 48, 76);
+
+    doc.setDrawColor(203, 213, 225);
+    doc.line(48, 92, 548, 92);
+
+    doc.setFontSize(12);
+    doc.setTextColor(15, 23, 42);
+    var y = 122;
+    lines.slice(1).forEach(function (line) {
+      doc.text('•  ' + line, 52, y);
+      y += 24;
+    });
+
+    doc.setFontSize(9);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Nutritional and calorie burn figures are personal dietary/activity estimates.', 48, 780);
+    doc.save('healthy-life-' + state.reportsRange + '-' + state.selectedDate + '.pdf');
+    notify('PDF report downloaded!', 'success');
+  }
+
+  function exportReportTxt() {
+    var lines = buildShareLines();
+    if (!lines.length) {
+      notify('No report data available.', 'info');
+      return;
+    }
+    var blob = new Blob([lines.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = 'healthy-life-' + state.reportsRange + '-' + state.selectedDate + '.txt';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    notify('Text report downloaded!', 'success');
+  }
+
+  function shareReportWhatsapp() {
+    var lines = buildShareLines();
+    if (!lines.length) {
+      notify('No report data available.', 'info');
+      return;
+    }
+    var a = document.createElement('a');
+    a.href = 'https://wa.me/?text=' + encodeURIComponent(lines.join('\n'));
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  // ── DOCUMENT-LEVEL DELEGATED JQUERY EVENT HANDLERS ──────────────────────────
+  $(function () {
+    // PWA installation hooks
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(function () {});
+    }
+    global.addEventListener('beforeinstallprompt', function (e) {
+      e.preventDefault();
+      state.deferredPrompt = e;
+      state.pwa.isInstallable = true;
+      if (!state.loading) renderApp();
+    });
+    global.addEventListener('appinstalled', function () {
+      state.deferredPrompt = null;
+      state.pwa.isInstallable = false;
+      state.pwa.isInstalled = true;
+      notify('Healthy Life installed as an app!', 'success');
+      if (!state.loading) renderApp();
+    });
+
+    // ── AUTH LIVE DRAFTS ─────────────────────────────────────────────────────
+    $(document).on('input change', '#login-email', function () { state.loginDraft.email = $(this).val(); });
+    $(document).on('input change', '#login-password', function () { state.loginDraft.password = $(this).val(); });
+    $(document).on('change', '#login-remember', function () { state.loginDraft.remember = $(this).is(':checked'); });
+
+    $(document).on('input change', '#reg-name', function () { state.regDraft.full_name = $(this).val(); });
+    $(document).on('input change', '#reg-dob', function () {
+      state.regDraft.dob = $(this).val();
+      var age = D.calculateAgeFromDob(state.regDraft.dob);
+      $('#reg-age-badge').text(state.regDraft.dob ? '(' + age + ' yrs)' : '');
+    });
+    $(document).on('input change', '#reg-mobile', function () { state.regDraft.mobile = $(this).val(); });
+    $(document).on('input change', '#reg-email', function () { state.regDraft.email = $(this).val(); });
+    $(document).on('input change', '#reg-password', function () { state.regDraft.password = $(this).val(); });
+    $(document).on('input change', '#reg-confirm', function () { state.regDraft.confirm_password = $(this).val(); });
+
+    $(document).on('input change', '#forgot-email', function () { state.forgotDraft.email = $(this).val(); });
+    $(document).on('input change', '#reset-code', function () { state.forgotDraft.code = $(this).val(); });
+    $(document).on('input change', '#reset-new-pass', function () { state.forgotDraft.newPassword = $(this).val(); });
+
+    $(document).on('change', '#reg-photo-input', function () {
+      var file = this.files && this.files[0];
+      if (!file) return;
+      resizeImageToDataUrl(file).then(function (dataUrl) {
+        state.regDraft.profile_picture = dataUrl;
+        renderApp();
+      }).catch(function (err) {
+        notify(err.message || 'Image upload failed.', 'error');
+      });
+    });
+
+    // ── AUTH SUBMITS ─────────────────────────────────────────────────────────
+    $(document).on('submit', '#hl-login-form', function (e) {
+      e.preventDefault();
+      state.busy = true;
+      renderApp();
+      S.login(state.loginDraft.email, state.loginDraft.password, state.loginDraft.remember)
+        .then(function (res) {
+          state.user = res.user;
+          state.passkeys = res.passkeys || [];
+          state.selectedDate = D.formatDateInTz(new Date(), state.user.timezone || 'Asia/Kolkata');
+          state.waterDraft.time = D.getCurrentHhmm(state.user.timezone || 'Asia/Kolkata');
+          syncProfileDraftFromUser();
+          checkDailyWelcome(state.user);
+          notify('Welcome back, ' + state.user.full_name.split(' ')[0] + '!', 'success');
+          return refreshAllData();
+        })
+        .catch(function (err) {
+          notify(err.message || 'Sign in failed.', 'error');
+        })
+        .finally(function () {
+          state.busy = false;
+          renderApp();
+        });
+    });
+
+    $(document).on('submit', '#hl-register-form', function (e) {
+      e.preventDefault();
+      if (state.regDraft.password !== state.regDraft.confirm_password) {
+        notify('Password and Confirm Password do not match.', 'error');
+        return;
+      }
+      state.busy = true;
+      renderApp();
+      var tz = 'Asia/Kolkata';
+      try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata'; } catch (e2) {}
+      S.register(Object.assign({}, state.regDraft, { timezone: tz }))
+        .then(function (res) {
+          state.user = res.user;
+          state.passkeys = res.passkeys || [];
+          state.selectedDate = D.formatDateInTz(new Date(), state.user.timezone || 'Asia/Kolkata');
+          state.waterDraft.time = D.getCurrentHhmm(state.user.timezone || 'Asia/Kolkata');
+          syncProfileDraftFromUser();
+          checkDailyWelcome(state.user);
+          notify('Account created! Welcome to Healthy Life.', 'success');
+          return refreshAllData();
+        })
+        .catch(function (err) {
+          notify(err.message || 'Could not create account.', 'error');
+        })
+        .finally(function () {
+          state.busy = false;
+          renderApp();
+        });
+    });
+
+    $(document).on('submit', '#hl-forgot-request-form', function (e) {
+      e.preventDefault();
+      state.busy = true;
+      renderApp();
+      S.forgotPassword(state.forgotDraft.email)
+        .then(function (res) {
+          state.forgotCodeIssued = res.verificationCode || 'sent';
+          notify(res.message || 'Verification code generated.', 'info');
+        })
+        .catch(function (err) {
+          notify(err.message || 'Could not send reset code.', 'error');
+        })
+        .finally(function () {
+          state.busy = false;
+          renderApp();
+        });
+    });
+
+    $(document).on('submit', '#hl-forgot-reset-form', function (e) {
+      e.preventDefault();
+      state.busy = true;
+      renderApp();
+      S.resetPassword(state.forgotDraft.email, state.forgotDraft.code, state.forgotDraft.newPassword)
+        .then(function () {
+          state.forgotCodeIssued = '';
+          state.forgotDraft = { email: '', code: '', newPassword: '' };
+          state.authScreen = 'login';
+          notify('Password updated! Please sign in.', 'success');
+        })
+        .catch(function (err) {
+          notify(err.message || 'Password reset failed.', 'error');
+        })
+        .finally(function () {
+          state.busy = false;
+          renderApp();
+        });
+    });
+
+    // ── GLOBAL DATE & SEARCH / FORM LIVE HANDLERS ────────────────────────────
+    $(document).on('change', '#topbar-date-input, #mobile-date-input', function () {
+      var val = $(this).val();
+      if (!val || val === state.selectedDate) return;
+      state.selectedDate = val;
+      refreshAllData().then(renderApp);
+    });
+
+    $(document).on('input', '#android-target-url', function () {
+      var val = String($(this).val() || '').trim();
+      state.androidTargetUrl = val;
+      var effective = val || D.SHARED_PUBLIC_URL;
+      $('#android-pwabuilder-link').attr('href', 'https://www.pwabuilder.com/reportcard?site=' + encodeURIComponent(effective));
+      $('#android-bubblewrap-cmd').text(
+        'npx @bubblewrap/cli init --manifest=' + effective.replace(/\/$/, '') + '/manifest.webmanifest && npx @bubblewrap/cli build'
+      );
+    });
+
+    $(document).on('click', '#hl-drawer-backdrop', function (e) {
+      if (e.target === this) {
+        state.drawerOpen = false;
+        renderApp();
+      }
+    });
+    $(document).on('click', '#hl-android-backdrop', function (e) {
+      if (e.target === this) {
+        state.showAndroidModal = false;
+        renderModals();
+      }
+    });
+
+    // Activities live search without replacing focused input
+    $(document).on('input', '#activities-search', function () {
+      state.activitiesQuery = $(this).val();
+      $('#activities-list-container').html(P.renderActivitiesListHtml(state));
+    });
+
+    // Water custom live fields
+    $(document).on('input change', '#water-custom-ml', function () {
+      state.waterDraft.ml = Number($(this).val()) || 0;
+      $('#water-custom-submit').text('Log Custom Water (' + state.waterDraft.ml + ' ml)');
+    });
+    $(document).on('input change', '#water-custom-time', function () { state.waterDraft.time = $(this).val(); });
+    $(document).on('input change', '#water-custom-notes', function () { state.waterDraft.notes = $(this).val(); });
+
+    $(document).on('submit', '#water-goal-form', function (e) {
+      e.preventDefault();
+      var goal = Number($('#water-goal-input').val());
+      if (!goal || goal < 0.5) return;
+      var goals = Object.assign({}, state.user.goals, { waterLitres: goal });
+      S.updateProfile({ goals: goals }).then(function (res) {
+        state.user = res.user;
+        syncProfileDraftFromUser();
+        notify('Daily water goal updated to ' + goal + ' L!', 'success');
+        return refreshAllData();
+      }).then(renderApp).catch(function (err) {
+        notify(err.message || 'Could not update goal.', 'error');
+      });
+    });
+
+    $(document).on('submit', '#water-custom-form', function (e) {
+      e.preventDefault();
+      var ml = Number($('#water-custom-ml').val()) || 250;
+      var time = $('#water-custom-time').val() || D.getCurrentHhmm(state.user.timezone);
+      var notes = String($('#water-custom-notes').val() || '').trim();
+      S.createRecord('Water_Tracking', {
+        date: state.selectedDate,
+        time: time,
+        amount_ml: ml,
+        notes: notes || 'Custom hydration',
+      }).then(function () {
+        state.waterDraft.notes = '';
+        notify('Logged ' + ml + ' ml water!', 'success');
+        return refreshAllData();
+      }).then(renderApp).catch(function (err) {
+        notify(err.message || 'Could not log water.', 'error');
+      });
+    });
+
+    // Exercise live calculation without losing focus
+    function updateExerciseSubmitPreview() {
+      var d = state.exerciseDraft;
+      var autoDur = D.computeDurationMinutes(d.startTime, d.endTime);
+      var dur = d.durationOverride ? Number(d.durationOverride) : autoDur;
+      var cal = d.caloriesInput ? Number(d.caloriesInput) : D.estimateCalories(d.category, dur, d.intensity);
+      $('#exercise-duration').attr('placeholder', autoDur);
+      $('#exercise-calories').attr('placeholder', cal);
+      $('#exercise-submit-label').text('Save Exercise (' + dur + ' min · ~' + cal + ' kcal)');
+    }
+    $(document).on('input change', '#exercise-custom-name', function () { state.exerciseDraft.customName = $(this).val(); });
+    $(document).on('input change', '#exercise-start', function () { state.exerciseDraft.startTime = $(this).val(); updateExerciseSubmitPreview(); });
+    $(document).on('input change', '#exercise-end', function () { state.exerciseDraft.endTime = $(this).val(); updateExerciseSubmitPreview(); });
+    $(document).on('input change', '#exercise-duration', function () { state.exerciseDraft.durationOverride = $(this).val(); updateExerciseSubmitPreview(); });
+    $(document).on('input change', '#exercise-calories', function () { state.exerciseDraft.caloriesInput = $(this).val(); updateExerciseSubmitPreview(); });
+    $(document).on('input change', '#exercise-notes', function () { state.exerciseDraft.notes = $(this).val(); });
+
+    $(document).on('submit', '#exercise-log-form', function (e) {
+      e.preventDefault();
+      var d = state.exerciseDraft;
+      var activityName = d.category === 'Custom exercise' ? (d.customName || 'Custom workout').trim() : d.category;
+      var autoDur = D.computeDurationMinutes(d.startTime, d.endTime);
+      var dur = d.durationOverride ? Number(d.durationOverride) : autoDur;
+      var cal = d.caloriesInput ? Number(d.caloriesInput) : D.estimateCalories(d.category, dur, d.intensity);
+      S.createRecord('Exercise_Tracking', {
+        date: state.selectedDate,
+        category: d.category,
+        activity_name: activityName,
+        start_time: d.startTime,
+        end_time: d.endTime,
+        duration_min: dur,
+        intensity: d.intensity,
+        calories_est: cal,
+        notes: d.notes || '',
+      }).then(function () {
+        state.exerciseDraft.durationOverride = '';
+        state.exerciseDraft.caloriesInput = '';
+        state.exerciseDraft.notes = '';
+        notify('Saved ' + activityName + ' (' + dur + ' min)!', 'success');
+        return refreshAllData();
+      }).then(renderApp).catch(function (err) {
+        notify(err.message || 'Could not save exercise.', 'error');
+      });
+    });
+
+    // Nutrition live search & custom form
+    $(document).on('input', '#nutrition-search', function () {
+      state.nutritionSearch = $(this).val();
+      $('#nutrition-catalog-list').html(P.renderNutritionCatalogListHtml(state));
+    });
+    $(document).on('change', '#nutrition-cat-select', function () {
+      state.nutritionCategory = $(this).val();
+      $('#nutrition-catalog-list').html(P.renderNutritionCatalogListHtml(state));
+    });
+
+    $(document).on('input change', '#custom-food-form input, #custom-food-form select', function () {
+      var idMap = {
+        'cf-name': 'foodName',
+        'cf-category': 'category',
+        'cf-diet': 'dietType',
+        'cf-qty': 'quantity',
+        'cf-unit': 'unit',
+        'cf-time': 'mealTime',
+        'cf-cal': 'calories',
+        'cf-pro': 'protein',
+        'cf-carbs': 'carbs',
+        'cf-fat': 'fat',
+        'cf-fibre': 'fibre',
+        'cf-fruit': 'fruitServings',
+        'cf-veg': 'vegServings',
+        'cf-added-sugar': 'addedSugar',
+        'cf-nat-sugar': 'naturalSugar',
+        'cf-sugar-src': 'sugarSource',
+      };
+      var k = idMap[this.id];
+      if (k) state.customFoodDraft[k] = $(this).val();
+    });
+
+    $(document).on('submit', '#custom-food-form', function (e) {
+      e.preventDefault();
+      var cd = state.customFoodDraft;
+      if (!String(cd.foodName).trim()) return;
+      S.createRecord('Food_Tracking', {
+        date: state.selectedDate,
+        meal_type: state.activeMeal,
+        food_name: String(cd.foodName).trim(),
+        category: cd.category,
+        diet_type: cd.dietType,
+        quantity: Number(cd.quantity) || 1,
+        unit: cd.unit || 'serving',
+        meal_time: cd.mealTime || '09:00',
+        calories: Number(cd.calories) || 0,
+        protein_g: Number(cd.protein) || 0,
+        carbs_g: Number(cd.carbs) || 0,
+        fat_g: Number(cd.fat) || 0,
+        fibre_g: Number(cd.fibre) || 0,
+        fruit_servings: Number(cd.fruitServings) || 0,
+        veg_servings: Number(cd.vegServings) || 0,
+        added_sugar_g: Number(cd.addedSugar) || 0,
+        natural_sugar_g: Number(cd.naturalSugar) || 0,
+        sugar_source: cd.sugarSource || 'none',
+      }).then(function () {
+        state.customFoodDraft.foodName = '';
+        state.showCustomFoodForm = false;
+        notify('Added custom food to ' + state.activeMeal + '!', 'success');
+        return refreshAllData();
+      }).then(renderApp).catch(function (err) {
+        notify(err.message || 'Could not log food.', 'error');
+      });
+    });
+
+    // Sugar limit & form
+    $(document).on('submit', '#sugar-limit-form', function (e) {
+      e.preventDefault();
+      var limit = Number($('#sugar-limit-input').val());
+      if (isNaN(limit) || limit < 0) return;
+      var goals = Object.assign({}, state.user.goals, { addedSugarLimitGrams: limit });
+      S.updateProfile({ goals: goals }).then(function (res) {
+        state.user = res.user;
+        syncProfileDraftFromUser();
+        notify('Added sugar limit saved (' + limit + ' g/day)!', 'success');
+        return refreshAllData();
+      }).then(renderApp).catch(function (err) {
+        notify(err.message || 'Update failed.', 'error');
+      });
+    });
+
+    $(document).on('submit', '#sugar-log-form', function (e) {
+      e.preventDefault();
+      var src = $('#sugar-source').val();
+      var itemName = String($('#sugar-item-name').val() || '').trim();
+      var grams = Number($('#sugar-grams').val()) || 0;
+      if (!itemName) return;
+      var isWholeFruit = src === 'whole_fruit';
+      S.createRecord('Food_Tracking', {
+        date: state.selectedDate,
+        meal_type: 'Snacks',
+        food_name: itemName,
+        category: isWholeFruit ? 'Fruits' : 'Sweets / Soft Drinks',
+        diet_type: 'Vegetarian',
+        quantity: 1,
+        unit: 'serving',
+        meal_time: D.getCurrentHhmm(state.user.timezone),
+        calories: Math.round(grams * 4),
+        protein_g: 0,
+        carbs_g: grams,
+        fat_g: 0,
+        fibre_g: isWholeFruit ? 2 : 0,
+        fruit_servings: isWholeFruit ? 1 : 0,
+        veg_servings: 0,
+        added_sugar_g: isWholeFruit ? 0 : grams,
+        natural_sugar_g: isWholeFruit ? grams : 0,
+        sugar_source: src,
+      }).then(function () {
+        notify('Logged ' + itemName + ' (' + grams + 'g)!', 'success');
+        return refreshAllData();
+      }).then(renderApp).catch(function (err) {
+        notify(err.message || 'Could not log sugar item.', 'error');
+      });
+    });
+
+    // Sleep live horizon preview
+    $(document).on('input change', '#sleep-bedtime, #sleep-wakeup', function () {
+      state.sleepDraft.bedtime = $('#sleep-bedtime').val();
+      state.sleepDraft.wakeup = $('#sleep-wakeup').val();
+      var mins = D.calculateSleepMinutes(state.sleepDraft.bedtime, state.sleepDraft.wakeup);
+      $('#sleep-horizon-preview').html(C.sleepHorizonArc({
+        bedtime: state.sleepDraft.bedtime,
+        wakeup: state.sleepDraft.wakeup,
+        durationMin: mins,
+        goalHours: state.user.goals.sleepHours,
+      }));
+    });
+    $(document).on('change', '#sleep-quality', function () { state.sleepDraft.quality = $(this).val(); });
+    $(document).on('input change', '#sleep-interruptions', function () { state.sleepDraft.interruptions = $(this).val(); });
+    $(document).on('input change', '#sleep-notes', function () { state.sleepDraft.notes = $(this).val(); });
+
+    $(document).on('submit', '#sleep-log-form', function (e) {
+      e.preventDefault();
+      var d = state.sleepDraft;
+      var dur = D.calculateSleepMinutes(d.bedtime, d.wakeup);
+      S.createRecord('Sleep_Tracking', {
+        date: state.selectedDate,
+        bedtime: d.bedtime,
+        wakeup_time: d.wakeup,
+        duration_min: dur,
+        quality: d.quality,
+        interruptions: Number(d.interruptions) || 0,
+        notes: d.notes || '',
+      }).then(function () {
+        state.sleepDraft.notes = '';
+        notify('Saved sleep log (' + (dur / 60).toFixed(1) + ' hrs)!', 'success');
+        return refreshAllData();
+      }).then(renderApp).catch(function (err) {
+        notify(err.message || 'Could not save sleep.', 'error');
+      });
+    });
+
+    // Habits
+    $(document).on('input', '[data-habit-note]', function () {
+      var id = $(this).data('habit-note');
+      state.habitNoteDrafts[id] = $(this).val();
+    });
+    $(document).on('change', '[data-habit-note]', function () {
+      var id = String($(this).data('habit-note'));
+      var val = $(this).val();
+      var existing = (state.dailyActivitiesRaw || []).find(function (a) {
+        return a.type === 'habit' && String(a.ref_id) === id;
+      });
+      if (existing) {
+        S.updateRecord('Daily_Activities', existing.id, { notes: val }).then(function () {
+          return refreshAllData();
+        });
+      }
+    });
+    $(document).on('input', '#habit-edit-title-input', function () { state.editHabitTitle = $(this).val(); });
+
+    $(document).on('submit', '#create-habit-form', function (e) {
+      e.preventDefault();
+      var title = String($('#habit-new-title').val() || '').trim();
+      var category = String($('#habit-new-cat').val() || 'Wellness').trim();
+      var time = $('#habit-new-time').val() || '08:00';
+      if (!title) return;
+      S.createRecord('Custom_Habits', {
+        date: state.selectedDate,
+        title: title,
+        category: category,
+        target_time: time,
+      }).then(function () {
+        notify('Habit created!', 'success');
+        return refreshAllData();
+      }).then(renderApp).catch(function (err) {
+        notify(err.message || 'Could not create habit.', 'error');
+      });
+    });
+
+    // Body measurements live BMI preview
+    $(document).on('input', '#body-height, #body-weight', function () {
+      state.bodyDraft.heightCm = $('#body-height').val();
+      state.bodyDraft.weightKg = $('#body-weight').val();
+      var h = Number(state.bodyDraft.heightCm) || 170;
+      var w = Number(state.bodyDraft.weightKg) || 68;
+      var bmi = Math.round((w / ((h / 100) * (h / 100))) * 10) / 10;
+      $('#body-live-bmi').text(bmi);
+    });
+    $(document).on('input', '#body-waist', function () { state.bodyDraft.waistCm = $(this).val(); });
+    $(document).on('input', '#body-chest', function () { state.bodyDraft.chestCm = $(this).val(); });
+    $(document).on('input', '#body-hip', function () { state.bodyDraft.hipCm = $(this).val(); });
+    $(document).on('input', '#body-arm', function () { state.bodyDraft.armCm = $(this).val(); });
+    $(document).on('input', '#body-notes', function () { state.bodyDraft.notes = $(this).val(); });
+
+    $(document).on('submit', '#body-log-form', function (e) {
+      e.preventDefault();
+      var bd = state.bodyDraft;
+      S.createRecord('Body_Tracking', {
+        date: state.selectedDate,
+        height_cm: Number(bd.heightCm) || 170,
+        weight_kg: Number(bd.weightKg) || 68,
+        waist_cm: bd.waistCm ? Number(bd.waistCm) : '',
+        chest_cm: bd.chestCm ? Number(bd.chestCm) : '',
+        hip_cm: bd.hipCm ? Number(bd.hipCm) : '',
+        arm_cm: bd.armCm ? Number(bd.armCm) : '',
+        notes: bd.notes || '',
+      }).then(function () {
+        state.bodyDraft.notes = '';
+        notify('Body measurement saved!', 'success');
+        return refreshAllData();
+      }).then(renderApp).catch(function (err) {
+        notify(err.message || 'Could not save body measurement.', 'error');
+      });
+    });
+
+    // Reports share checkboxes
+    $(document).on('change', '[data-share-field]', function () {
+      var k = $(this).data('share-field');
+      state.shareFields[k] = $(this).is(':checked');
+    });
+
+    // Notifications create & time update
+    $(document).on('submit', '#create-reminder-form', function (e) {
+      e.preventDefault();
+      var title = String($('#notif-new-title').val() || '').trim();
+      var freq = $('#notif-new-freq').val() || 'daily';
+      var time = $('#notif-new-time').val() || '15:00';
+      if (!title) return;
+      S.createRecord('Notifications', {
+        date: state.selectedDate,
+        title: title,
+        frequency: freq,
+        time: time,
+        enabled: true,
+      }).then(function () {
+        notify('Custom reminder added!', 'success');
+        return refreshAllData();
+      }).then(renderApp).catch(function (err) {
+        notify(err.message || 'Could not create reminder.', 'error');
+      });
+    });
+
+    $(document).on('change', '[data-action="update-reminder-time"]', function () {
+      var id = $(this).data('id');
+      var time = $(this).val();
+      S.updateRecord('Notifications', id, { time: time }).then(function () {
+        notify('Reminder time updated to ' + time, 'success');
+        return refreshAllData();
+      }).then(renderPageOnly);
+    });
+
+    // Profile fields & photo upload
+    $(document).on('input change', '#prof-name', function () { state.profileDraft.full_name = $(this).val(); });
+    $(document).on('input change', '#prof-dob', function () {
+      state.profileDraft.dob = $(this).val();
+      $('#prof-age-label').text('(' + D.calculateAgeFromDob(state.profileDraft.dob) + ' yrs)');
+    });
+    $(document).on('input change', '#prof-mobile', function () { state.profileDraft.mobile = $(this).val(); });
+    $(document).on('input change', '[data-goal-key]', function () {
+      var k = $(this).data('goal-key');
+      state.profileDraft.goals[k] = Number($(this).val());
+    });
+    $(document).on('change', '#profile-photo-input', function () {
+      var file = this.files && this.files[0];
+      if (!file) return;
+      resizeImageToDataUrl(file).then(function (dataUrl) {
+        state.profileDraft.profile_picture = dataUrl;
+        return S.updateProfile({ profile_picture: dataUrl });
+      }).then(function (res) {
+        state.user = res.user;
+        syncProfileDraftFromUser();
+        notify('Profile photo updated!', 'success');
+        renderApp();
+      }).catch(function (err) {
+        notify(err.message || 'Could not upload photo.', 'error');
+      });
+    });
+
+    $(document).on('submit', '#profile-save-form', function (e) {
+      e.preventDefault();
+      state.busy = true;
+      renderApp();
+      S.updateProfile({
+        full_name: state.profileDraft.full_name,
+        dob: state.profileDraft.dob,
+        mobile: state.profileDraft.mobile,
+        gender: state.profileDraft.gender,
+        profile_picture: state.profileDraft.profile_picture,
+        goals: state.profileDraft.goals,
+      }).then(function (res) {
+        state.user = res.user;
+        syncProfileDraftFromUser();
+        notify('Profile & fitness goals saved!', 'success');
+        return refreshAllData();
+      }).catch(function (err) {
+        notify(err.message || 'Save failed.', 'error');
+      }).finally(function () {
+        state.busy = false;
+        renderApp();
+      });
+    });
+
+    // Settings handlers
+    $(document).on('change', '#settings-timezone', function () {
+      var tz = $(this).val();
+      S.updateProfile({ timezone: tz }).then(function (res) {
+        state.user = res.user;
+        syncProfileDraftFromUser();
+        notify('Timezone updated to ' + tz, 'success');
+        return refreshAllData();
+      }).then(renderApp);
+    });
+
+    $(document).on('change', '[data-privacy-key]', function () {
+      var k = $(this).data('privacy-key');
+      var privacy = Object.assign({}, state.user.privacy);
+      privacy[k] = $(this).is(':checked');
+      S.updateProfile({ privacy: privacy }).then(function (res) {
+        state.user = res.user;
+        notify('Privacy preference updated.', 'success');
+      });
+    });
+
+    $(document).on('change', '#settings-excel-import', function () {
+      var file = this.files && this.files[0];
+      if (!file) return;
+      S.importExcelFile(file, state.user).then(function () {
+        notify('Excel workbook restored & merged!', 'success');
+        return refreshAllData();
+      }).then(renderApp).catch(function (err) {
+        notify(err.message || 'Excel restore failed.', 'error');
+      });
+      $(this).val('');
+    });
+
+    $(document).on('submit', '#sheets-sync-form', function (e) {
+      e.preventDefault();
+      var url = String($('#sheets-url').val() || '').trim();
+      var secret = String($('#sheets-secret').val() || '').trim();
+      state.busy = true;
+      renderPageOnly();
+      S.updateProfile({ apps_script_url: url })
+        .then(function (res) { state.user = res.user; return S.syncGoogleSheets(state.user, url, secret); })
+        .then(function () {
+          notify('Synced all 10 worksheets to Google Sheets!', 'success');
+        })
+        .catch(function (err) {
+          notify(err.message || 'Google Sheets sync failed.', 'error');
+        })
+        .finally(function () {
+          state.busy = false;
+          renderPageOnly();
+        });
+    });
+
+    // ── UNIFIED DATA-ACTION CLICK DISPATCHER ─────────────────────────────────
+    $(document).on('click', '[data-action]', function () {
+      var $btn = $(this);
+      var action = $btn.attr('data-action');
+      if ($btn.attr('data-close-drawer')) {
+        state.drawerOpen = false;
+      }
+
+      switch (action) {
+        case 'auth-nav':
+          state.authScreen = $btn.attr('data-screen') || 'login';
+          state.forgotCodeIssued = '';
+          renderApp();
+          break;
+
+        case 'toggle-login-pass':
+          state.showLoginPass = !state.showLoginPass;
+          renderApp();
+          break;
+
+        case 'reg-gender':
+          state.regDraft.gender = $btn.attr('data-gender') || 'male';
+          state.previewTheme = D.getSuggestedThemeForGender(state.regDraft.gender);
+          renderApp();
+          break;
+
+        case 'preview-theme':
+          state.previewTheme = $btn.attr('data-theme') || 'theme_a';
+          renderApp();
+          break;
+
+        case 'preview-dark':
+          state.previewDark = !state.previewDark;
+          renderApp();
+          break;
+
+        case 'biometric-login':
+          state.busy = true;
+          renderApp();
+          S.loginWithPasskey(state.loginDraft.email)
+            .then(function (res) {
+              state.user = res.user;
+              state.passkeys = res.passkeys || [];
+              state.selectedDate = D.formatDateInTz(new Date(), state.user.timezone || 'Asia/Kolkata');
+              syncProfileDraftFromUser();
+              checkDailyWelcome(state.user);
+              notify('Signed in with biometric passkey!', 'success');
+              return refreshAllData();
+            })
+            .catch(function (err) {
+              notify(err.message || 'Passkey sign-in failed.', 'error');
+            })
+            .finally(function () {
+              state.busy = false;
+              renderApp();
+            });
+          break;
+
+        case 'nav-page':
+          state.activePage = $btn.attr('data-page') || 'dashboard';
+          state.drawerOpen = false;
+          renderApp();
+          global.scrollTo({ top: 0, behavior: 'smooth' });
+          break;
+
+        case 'open-drawer':
+          state.drawerOpen = true;
+          renderApp();
+          break;
+
+        case 'close-drawer':
+          state.drawerOpen = false;
+          renderApp();
+          break;
+
+        case 'toggle-theme':
+          if (!state.user) break;
+          var nextTheme = state.user.theme_preset === 'theme_a' ? 'theme_b' : 'theme_a';
+          S.updateProfile({ theme_preset: nextTheme }).then(function (res) {
+            state.user = res.user;
+            syncProfileDraftFromUser();
+            notify('Switched to ' + D.THEME_META[nextTheme].name, 'success');
+            renderApp();
+          });
+          break;
+
+        case 'toggle-dark':
+          if (!state.user) break;
+          S.updateProfile({ dark_mode: !state.user.dark_mode }).then(function (res) {
+            state.user = res.user;
+            renderApp();
+          });
+          break;
+
+        case 'set-theme':
+          S.updateProfile({ theme_preset: $btn.attr('data-theme') }).then(function (res) {
+            state.user = res.user;
+            syncProfileDraftFromUser();
+            notify('Theme updated!', 'success');
+            renderApp();
+          });
+          break;
+
+        case 'set-dark':
+          S.updateProfile({ dark_mode: $btn.attr('data-dark') === '1' }).then(function (res) {
+            state.user = res.user;
+            renderApp();
+          });
+          break;
+
+        case 'export-excel':
+          S.exportExcel(state.user).then(function () {
+            notify('Downloading 10-sheet Excel workbook (.xlsx)!', 'success');
+          }).catch(function (err) {
+            notify(err.message || 'Excel export failed.', 'error');
+          });
+          break;
+
+        case 'logout':
+          S.logout().then(function () {
+            state.user = null;
+            state.showWelcomeModal = false;
+            state.drawerOpen = false;
+            state.activePage = 'dashboard';
+            notify('Signed out safely.', 'info');
+            renderApp();
+          });
+          break;
+
+        case 'install-pwa':
+          if (state.deferredPrompt) {
+            state.deferredPrompt.prompt();
+            state.deferredPrompt.userChoice.then(function (choice) {
+              if (choice && choice.outcome === 'accepted') {
+                state.pwa.isInstalled = true;
+              }
+              state.deferredPrompt = null;
+              state.pwa.isInstallable = false;
+              renderApp();
+            });
+          } else {
+            state.showAndroidModal = true;
+            renderModals();
+          }
+          break;
+
+        case 'ack-welcome':
+          if (state.user) {
+            var todayStr = D.formatDateInTz(new Date(), state.user.timezone || 'Asia/Kolkata');
+            localStorage.setItem('hl_welcome_seen_' + state.user.user_id + '_' + todayStr, '1');
+          }
+          state.showWelcomeModal = false;
+          renderModals();
+          break;
+
+        case 'open-android-modal':
+          state.showAndroidModal = true;
+          renderModals();
+          break;
+
+        case 'close-android-modal':
+          state.showAndroidModal = false;
+          renderModals();
+          break;
+
+        case 'use-shared-url':
+          state.androidTargetUrl = D.SHARED_PUBLIC_URL;
+          $('#android-target-url').val(D.SHARED_PUBLIC_URL).trigger('input');
+          break;
+
+        case 'download-android-zip':
+          S.downloadAndroidProjectZip(state.androidTargetUrl || defaultAppUrl()).then(function () {
+            notify('Android Studio Project (.zip) downloaded!', 'success');
+          });
+          break;
+
+        case 'download-android-zip-default':
+          S.downloadAndroidProjectZip(defaultAppUrl()).then(function () {
+            notify('Android Studio Project (.zip) downloaded!', 'success');
+          });
+          break;
+
+        case 'copy-bubblewrap-cli':
+          copyToClipboard($('#android-bubblewrap-cmd').text(), 'Bubblewrap CLI command copied!');
+          break;
+
+        case 'copy-settings-cli':
+          copyToClipboard($('#settings-bubblewrap-cmd').text(), 'Bubblewrap CLI command copied!');
+          break;
+
+        case 'select-date':
+          var nextDate = $btn.attr('data-date');
+          if (nextDate) {
+            state.selectedDate = nextDate;
+            refreshAllData().then(renderApp);
+          }
+          break;
+
+        case 'shift-week':
+          var delta = Number($btn.attr('data-delta')) || 0;
+          var dt = new Date(state.selectedDate + 'T12:00:00Z');
+          dt.setUTCDate(dt.getUTCDate() + delta);
+          state.selectedDate = dt.toISOString().slice(0, 10);
+          refreshAllData().then(renderApp);
+          break;
+
+        case 'quick-water':
+        case 'add-water-preset':
+          var ml = Number($btn.attr('data-ml')) || 250;
+          S.createRecord('Water_Tracking', {
+            date: state.selectedDate,
+            time: D.getCurrentHhmm(state.user.timezone),
+            amount_ml: ml,
+            notes: 'Quick add (' + ml + ' ml)',
+          }).then(function () {
+            notify('Logged ' + ml + ' ml water!', 'success');
+            return refreshAllData();
+          }).then(renderApp);
+          break;
+
+        case 'quick-walk':
+          var nowHhmm = D.getCurrentHhmm(state.user.timezone);
+          S.createRecord('Exercise_Tracking', {
+            date: state.selectedDate,
+            category: 'Walking',
+            activity_name: 'Brisk Walk',
+            start_time: nowHhmm,
+            end_time: nowHhmm,
+            duration_min: 15,
+            intensity: 'Moderate',
+            calories_est: D.estimateCalories('Walking', 15, 'Moderate'),
+            notes: 'Quick dashboard walk',
+          }).then(function () {
+            notify('Logged 15-min brisk walk!', 'success');
+            return refreshAllData();
+          }).then(renderApp);
+          break;
+
+        case 'next-meal-idea':
+          state.mealIdeaIdx = (state.mealIdeaIdx + 1) % D.HEALTHY_INDIAN_MEAL_IDEAS.length;
+          renderPageOnly();
+          break;
+
+        case 'filter-activities-mod':
+          state.activitiesFilter = $btn.attr('data-mod') || 'All';
+          renderPageOnly();
+          break;
+
+        case 'delete-activity':
+          var actSheet = $btn.attr('data-sheet');
+          var actId = $btn.attr('data-id');
+          var actTitle = $btn.attr('data-title');
+          var actDate = $btn.attr('data-date');
+          confirmModal({
+            title: 'Remove Activity Record?',
+            message: 'Delete "' + actTitle + '" logged on ' + actDate + '?',
+            confirmLabel: 'Delete',
+          }).then(function (ok) {
+            if (!ok) return;
+            S.deleteRecord(actSheet, actId).then(function () {
+              notify('Activity deleted.', 'info');
+              return refreshAllData();
+            }).then(renderApp);
+          });
+          break;
+
+        case 'delete-record':
+          var sheet = $btn.attr('data-sheet');
+          var rid = $btn.attr('data-id');
+          var rmsg = $btn.attr('data-msg') || 'Delete this record?';
+          confirmModal({
+            title: 'Delete Entry?',
+            message: rmsg,
+            confirmLabel: 'Delete',
+          }).then(function (ok) {
+            if (!ok) return;
+            S.deleteRecord(sheet, rid).then(function () {
+              notify('Record removed.', 'info');
+              return refreshAllData();
+            }).then(renderApp);
+          });
+          break;
+
+        case 'exercise-preset':
+          state.exerciseDraft.category = $btn.attr('data-preset') || 'Walking';
+          renderPageOnly();
+          break;
+
+        case 'exercise-intensity':
+          state.exerciseDraft.intensity = $btn.attr('data-level') || 'Moderate';
+          renderPageOnly();
+          break;
+
+        case 'exercise-tab':
+          state.exerciseSummaryTab = $btn.attr('data-tab') || 'daily';
+          renderPageOnly();
+          break;
+
+        case 'toggle-custom-food':
+          state.showCustomFoodForm = !state.showCustomFoodForm;
+          renderPageOnly();
+          break;
+
+        case 'select-meal-tab':
+          state.activeMeal = $btn.attr('data-meal') || 'Breakfast';
+          renderPageOnly();
+          break;
+
+        case 'nutrition-diet':
+          state.nutritionDiet = $btn.attr('data-diet') || 'All';
+          renderPageOnly();
+          break;
+
+        case 'add-catalog-food':
+          var foodId = $btn.attr('data-food-id');
+          var food = D.INDIAN_FOOD_CATALOG.find(function (f) { return f.id === foodId; });
+          if (!food) break;
+          S.createRecord('Food_Tracking', {
+            date: state.selectedDate,
+            meal_type: state.activeMeal,
+            food_name: food.name,
+            category: food.category,
+            diet_type: food.dietType,
+            quantity: 1,
+            unit: food.servingLabel,
+            meal_time: D.getCurrentHhmm(state.user.timezone),
+            calories: food.calories,
+            protein_g: food.protein_g,
+            carbs_g: food.carbs_g,
+            fat_g: food.fat_g,
+            fibre_g: food.fibre_g,
+            fruit_servings: food.fruit_servings,
+            veg_servings: food.veg_servings,
+            added_sugar_g: food.added_sugar_g,
+            natural_sugar_g: food.natural_sugar_g,
+            sugar_source: food.sugar_source,
+          }).then(function () {
+            notify('Added ' + food.name + ' to ' + state.activeMeal + '!', 'success');
+            return refreshAllData();
+          }).then(renderApp);
+          break;
+
+        case 'toggle-sugar-free':
+          var sfRow = (state.dailyActivitiesRaw || []).find(function (r) { return r.type === 'sugar_free'; });
+          var sfOn = Boolean(sfRow && (String(sfRow.completed) === 'true' || sfRow.completed === true));
+          var sfPromise = sfRow
+            ? S.updateRecord('Daily_Activities', sfRow.id, { completed: !sfOn, time: D.getCurrentHhmm(state.user.timezone) })
+            : S.createRecord('Daily_Activities', {
+                date: state.selectedDate,
+                type: 'sugar_free',
+                ref_id: 'sugar_free',
+                completed: true,
+                time: D.getCurrentHhmm(state.user.timezone),
+              });
+          sfPromise.then(function () {
+            notify(!sfOn ? 'Marked today as Sugar-Free!' : 'Sugar-Free mark cleared.', 'info');
+            return refreshAllData();
+          }).then(renderApp);
+          break;
+
+        case 'sleep-chart-tab':
+          state.sleepChartTab = $btn.attr('data-tab') || 'weekly';
+          renderPageOnly();
+          break;
+
+        case 'toggle-habit':
+          var hid = String($btn.attr('data-habit-id'));
+          var comp = (state.dailyActivitiesRaw || []).find(function (a) {
+            return a.type === 'habit' && String(a.ref_id) === hid;
+          });
+          var wasDone = Boolean(comp && (String(comp.completed) === 'true' || comp.completed === true));
+          var noteVal = state.habitNoteDrafts[hid] !== undefined ? state.habitNoteDrafts[hid] : (comp ? comp.notes || '' : '');
+          var habPromise = comp
+            ? S.updateRecord('Daily_Activities', comp.id, { completed: !wasDone, time: D.getCurrentHhmm(state.user.timezone), notes: noteVal })
+            : S.createRecord('Daily_Activities', {
+                date: state.selectedDate,
+                type: 'habit',
+                ref_id: hid,
+                completed: true,
+                time: D.getCurrentHhmm(state.user.timezone),
+                notes: noteVal,
+              });
+          habPromise.then(function () {
+            return refreshAllData();
+          }).then(renderApp);
+          break;
+
+        case 'edit-habit':
+          state.editingHabitId = $btn.attr('data-habit-id');
+          state.editHabitTitle = $btn.attr('data-title') || '';
+          renderPageOnly();
+          break;
+
+        case 'save-habit-edit':
+          var editId = $btn.attr('data-habit-id');
+          var nextTitle = String(state.editHabitTitle || '').trim();
+          if (!nextTitle) break;
+          S.updateRecord('Custom_Habits', editId, { title: nextTitle }).then(function () {
+            state.editingHabitId = null;
+            notify('Habit updated!', 'success');
+            return refreshAllData();
+          }).then(renderPageOnly);
+          break;
+
+        case 'delete-habit':
+          var delHid = $btn.attr('data-habit-id');
+          var delTitle = $btn.attr('data-title') || 'this habit';
+          confirmModal({
+            title: 'Remove Habit?',
+            message: 'Remove "' + delTitle + '" from your active checklist?',
+            confirmLabel: 'Remove',
+          }).then(function (ok) {
+            if (!ok) return;
+            S.deleteRecord('Custom_Habits', delHid).then(function () {
+              notify('Habit removed.', 'info');
+              return refreshAllData();
+            }).then(renderPageOnly);
+          });
+          break;
+
+        case 'reports-range':
+          state.reportsRange = $btn.attr('data-range') || 'daily';
+          S.getReports(state.reportsRange, state.selectedDate).then(function (rep) {
+            state.reportDays = rep.days || [];
+            renderPageOnly();
+          });
+          break;
+
+        case 'export-report-pdf':
+          exportReportPdf();
+          break;
+
+        case 'export-report-txt':
+          exportReportTxt();
+          break;
+
+        case 'share-report-whatsapp':
+          shareReportWhatsapp();
+          break;
+
+        case 'req-notif-perm':
+          if (typeof Notification === 'undefined') {
+            notify('Browser notifications are not supported here.', 'error');
+            break;
+          }
+          Notification.requestPermission().then(function (perm) {
+            notify('Notification permission: ' + perm, perm === 'granted' ? 'success' : 'info');
+            renderPageOnly();
+          });
+          break;
+
+        case 'test-notif':
+          notify('Test ping: Stay hydrated and take a 2-minute stretch break!', 'info');
+          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            try {
+              new Notification('Healthy Life Reminder', {
+                body: 'Time for water and mindful posture!',
+                icon: './assets/icons/pwa-192x192.png',
+              });
+            } catch (e) {}
+          }
+          break;
+
+        case 'toggle-reminder':
+          var remId = $btn.attr('data-id');
+          var wasOn = $btn.attr('data-enabled') === '1';
+          var remTitle = $btn.attr('data-title') || 'Reminder';
+          S.updateRecord('Notifications', remId, { enabled: !wasOn }).then(function () {
+            notify(remTitle + (!wasOn ? ' enabled' : ' paused'), 'info');
+            return refreshAllData();
+          }).then(renderPageOnly);
+          break;
+
+        case 'profile-gender':
+          state.profileDraft.gender = $btn.attr('data-gender') || 'other';
+          renderPageOnly();
+          break;
+
+        case 'reset-profile-avatar':
+          state.profileDraft.profile_picture = '';
+          S.updateProfile({ profile_picture: '' }).then(function (res) {
+            state.user = res.user;
+            syncProfileDraftFromUser();
+            notify('Reset to theme avatar.', 'info');
+            renderApp();
+          });
+          break;
+
+        case 'register-passkey':
+          S.registerPasskey(state.user, navigator.platform || 'This Device').then(function (res) {
+            state.passkeys = res.passkeys || [];
+            notify('Biometric passkey registered!', 'success');
+            renderPageOnly();
+          }).catch(function (err) {
+            notify(err.message || 'Passkey registration failed.', 'error');
+          });
+          break;
+
+        case 'delete-passkey':
+          var pkId = $btn.attr('data-id');
+          confirmModal({
+            title: 'Remove Passkey?',
+            message: 'Remove this registered biometric passkey from your account?',
+            confirmLabel: 'Remove',
+          }).then(function (ok) {
+            if (!ok) return;
+            S.removePasskey(pkId).then(function (res) {
+              state.passkeys = res.passkeys || [];
+              notify('Passkey removed.', 'info');
+              renderPageOnly();
+            });
+          });
+          break;
+
+        case 'copy-code-gs':
+          copyToClipboard(state.appsScriptCode || D.GOOGLE_APPS_SCRIPT_CODE, 'Google Apps Script (Code.gs) copied!');
+          break;
+
+        case 'toggle-code-gs':
+          state.showAppsScriptCode = !state.showAppsScriptCode;
+          if (state.showAppsScriptCode) {
+            S.getAppsScriptInfo().then(function (info) {
+              if (info && info.code) state.appsScriptCode = info.code;
+              renderPageOnly();
+            });
+          } else {
+            renderPageOnly();
+          }
+          break;
+
+        case 'delete-account':
+          confirmModal({
+            title: 'Delete Account & All Health Data?',
+            message: 'This permanently erases your profile, passkeys, and every wellness log across all 10 worksheets. This cannot be undone.',
+            confirmLabel: 'Delete Everything',
+          }).then(function (ok) {
+            if (!ok) return;
+            S.deleteAccount().then(function () {
+              state.user = null;
+              state.passkeys = [];
+              state.activePage = 'dashboard';
+              notify('Account and health data deleted.', 'info');
+              renderApp();
+            });
+          });
+          break;
+      }
+    });
+
+    bootstrap();
+  });
+
+  global.HLApp = {
+    getState: function () { return state; },
+    notify: notify,
+    refresh: refreshAllData,
+    render: renderApp,
+  };
+})(window, window.jQuery);
