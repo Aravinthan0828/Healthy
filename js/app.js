@@ -616,6 +616,7 @@
   }
 
   function renderApp() {
+    global.__HL_BOOTED__ = true;
     applyActiveTheme();
     var $root = $('#hl-root');
 
@@ -777,6 +778,14 @@
   }
 
   function bootstrap() {
+    var bootDone = false;
+    var bootGuard = setTimeout(function () {
+      if (!bootDone && state.loading) {
+        state.loading = false;
+        renderApp();
+      }
+    }, 8000);
+
     S.init()
       .then(function () {
         var lastAct = getLastActivityTs();
@@ -798,9 +807,13 @@
         syncProfileDraftFromUser();
         syncWelcomeFromSession(state.user);
         recordUserActivity(true);
-        return refreshAllData().then(function () {
-          return refreshPushStatus();
-        });
+        state.loading = false;
+        applyQueryLaunchParams();
+        renderApp();
+        refreshAllData()
+          .then(function () { return refreshPushStatus(); })
+          .then(function () { if (!state.appLocked) renderApp(); })
+          .catch(function () {});
       })
       .catch(function (err) {
         state.user = null;
@@ -824,6 +837,8 @@
         }
       })
       .finally(function () {
+        bootDone = true;
+        clearTimeout(bootGuard);
         state.loading = false;
         applyQueryLaunchParams();
         renderApp();

@@ -1503,21 +1503,37 @@ export class ErrorOverlay extends HTMLElement {}
     });
 
     const rootDir = process.cwd();
-    app.use('/css', express.static(path.join(rootDir, 'css')));
-    app.use('/js', express.static(path.join(rootDir, 'js')));
+    const noStoreStatic = {
+      setHeaders: (res: Response) => {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      },
+    };
+    app.use('/css', express.static(path.join(rootDir, 'css'), noStoreStatic));
+    app.use('/js', express.static(path.join(rootDir, 'js'), noStoreStatic));
     app.use('/assets', express.static(path.join(rootDir, 'assets')));
     app.get('/manifest.webmanifest', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.type('application/manifest+json').sendFile(path.join(rootDir, 'manifest.webmanifest'));
     });
     app.get('/sw.js', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.type('application/javascript').sendFile(path.join(rootDir, 'sw.js'));
     });
 
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (/\.(html|js|css|webmanifest)$/i.test(filePath)) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

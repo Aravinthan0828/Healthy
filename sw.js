@@ -1,14 +1,9 @@
-const CACHE_NAME = 'healthy-life-static-v4';
+const CACHE_NAME = 'healthy-life-static-v5';
 const CORE_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
   './css/styles.css',
-  './js/data.js',
-  './js/storage.js',
-  './js/charts.js',
-  './js/pages.js',
-  './js/app.js',
   './assets/icons/icon.svg',
   './assets/icons/pwa-192x192.png',
   './assets/icons/pwa-512x512.png',
@@ -37,7 +32,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: 'no-store' })
       .then((res) => {
         if (res && res.status === 200) {
           const clone = res.clone();
