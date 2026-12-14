@@ -682,18 +682,18 @@
       );
     }
     return (
-      '<div class="hl-soft-box p-3 mb-3 d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 hl-fade-in" ' +
-      'style="border-color:var(--hl-accent);box-shadow:0 10px 24px -14px color-mix(in srgb, var(--hl-accent) 45%, transparent);">' +
-        '<div class="d-flex align-items-center gap-2 min-w-0">' +
-          '<span class="rounded-3 d-flex align-items-center justify-content-center text-white flex-shrink-0" style="width:36px;height:36px;background:var(--hl-gradient);">' +
+      '<div class="hl-soft-box p-3 mb-3 d-flex flex-column flex-md-row align-items-stretch align-items-md-center justify-content-between gap-3 hl-fade-in" ' +
+      'style="border-color:var(--hl-accent);max-width:100%;box-shadow:0 10px 24px -14px color-mix(in srgb, var(--hl-accent) 45%, transparent);">' +
+        '<div class="d-flex align-items-start gap-2 min-w-0 flex-grow-1">' +
+          '<span class="rounded-3 d-flex align-items-center justify-content-center text-white flex-shrink-0 mt-1" style="width:36px;height:36px;background:var(--hl-gradient);">' +
             D.iconSvg('bellRing', 18) +
           '</span>' +
-          '<div class="min-w-0">' +
-            '<div class="fw-bold text-truncate" style="font-size:0.875rem;color:var(--hl-primary);">' + D.escapeHtml(alertObj.title) + '</div>' +
-            '<div class="text-muted-hl tabular-nums" style="font-size:12px;">Triggered at ' + D.escapeHtml(alertObj.timeLabel || '') + ' · ' + D.escapeHtml(alertObj.scheduleLabel || '') + '</div>' +
+          '<div class="min-w-0 flex-grow-1">' +
+            '<div class="fw-bold" style="font-size:0.875rem;line-height:1.38;color:var(--hl-primary);overflow-wrap:anywhere;">' + D.escapeHtml(alertObj.title) + '</div>' +
+            '<div class="text-muted-hl tabular-nums mt-1" style="font-size:12px;line-height:1.35;overflow-wrap:anywhere;">Triggered at ' + D.escapeHtml(alertObj.timeLabel || '') + ' · ' + D.escapeHtml(alertObj.scheduleLabel || '') + '</div>' +
           '</div>' +
         '</div>' +
-        '<div class="d-flex align-items-center gap-2 flex-shrink-0">' +
+        '<div class="d-flex flex-wrap align-items-center justify-content-end gap-2 flex-shrink-0">' +
           actionHtml +
           '<button type="button" data-action="dismiss-reminder-alert" class="hl-btn-outline py-1 px-3" style="min-height:36px;font-size:12px;background:var(--hl-surface);">Dismiss</button>' +
         '</div>' +
@@ -2600,7 +2600,7 @@
                 : '<button type="button" data-action="test-bg-push-delayed" class="hl-btn-gradient" style="min-height:40px;font-size:12px;">' + D.iconSvg('bellRing', 16) + '<span>Test Closed-App Push (5s)</span></button>' +
                   '<button type="button" data-action="disable-bg-push" ' + (push.loading ? 'disabled ' : '') + 'class="hl-btn-outline" style="min-height:40px;font-size:12px;"><span>Pause Push</span></button>') +
               '<button type="button" data-action="toggle-notif-sound" class="hl-btn-outline" style="min-height:40px;font-size:12px;">' + D.iconSvg(soundOn ? 'volume2' : 'volumeX', 16) + '<span>' + (soundOn ? 'Chime On' : 'Chime Muted') + '</span></button>' +
-              '<button type="button" data-action="test-notif" class="hl-btn-outline" style="min-height:40px;font-size:12px;">' + D.iconSvg('bell', 16) + '<span>Test In-App Alert</span></button>' +
+              '<button type="button" data-action="test-notif" class="hl-btn-outline" style="min-height:40px;font-size:12px;">' + D.iconSvg('bell', 16) + '<span>Send Test Alert</span></button>' +
             '</div>' +
           '</div>' +
 

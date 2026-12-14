@@ -479,8 +479,8 @@
     var $el = $(
       '<div id="' + id + '" class="hl-toast hl-toast-' + tone + '">' +
         '<span class="flex-shrink-0">' + D.iconSvg(iconName, 16) + '</span>' +
-        '<span class="flex-grow-1">' + D.escapeHtml(message) + '</span>' +
-        '<button type="button" class="btn p-0 border-0 bg-transparent text-white opacity-75" aria-label="Dismiss notification">' +
+        '<span class="flex-grow-1 min-w-0" style="overflow-wrap:anywhere;line-height:1.35;">' + D.escapeHtml(message) + '</span>' +
+        '<button type="button" class="btn p-0 border-0 bg-transparent text-white opacity-75 flex-shrink-0" aria-label="Dismiss notification">' +
           D.iconSvg('x', 14) +
         '</button>' +
       '</div>'
