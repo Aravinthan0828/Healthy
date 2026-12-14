@@ -1,4 +1,4 @@
-const CACHE_NAME = 'healthy-life-static-v3';
+const CACHE_NAME = 'healthy-life-static-v4';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -33,19 +33,19 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  if (event.request.method !== 'GET' || url.pathname.includes('/api/')) {
+  if (event.request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.includes('/api/')) {
     return;
   }
   event.respondWith(
     fetch(event.request)
       .then((res) => {
-        if (res && res.status === 200 && url.origin === self.location.origin) {
+        if (res && res.status === 200) {
           const clone = res.clone();
           caches.open(CACHE_NAME).then((c) => c.put(event.request, clone)).catch(() => {});
         }
         return res;
       })
-      .catch(() => caches.match(event.request))
+      .catch(() => caches.match(event.request).then((cached) => cached || Response.error()))
   );
 });
 

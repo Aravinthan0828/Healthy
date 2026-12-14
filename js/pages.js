@@ -766,8 +766,11 @@
       '<div class="hl-dashboard-bg min-vh-100 d-flex align-items-center justify-content-center p-3 p-sm-4">' +
         '<div class="hl-card p-4 p-sm-5 d-flex flex-column gap-4 w-100" style="max-width:27.5rem;">' +
           '<div class="d-flex align-items-center justify-content-between gap-2">' +
-            C.brandLogo(false) +
-            '<span class="hl-pill-soft px-2 py-1" style="font-size:11px;">' +
+            '<div class="d-flex align-items-center gap-2 font-display fw-bolder text-nowrap" style="font-size:1.125rem;color:var(--hl-text);">' +
+              C.brandMark(32) +
+              '<span>Healthy Life</span>' +
+            '</div>' +
+            '<span class="hl-soft-box d-inline-flex align-items-center gap-1 px-2 py-1 fw-semibold" style="font-size:11px;color:var(--hl-accent);">' +
               D.iconSvg('shieldCheck', 13) +
               '<span>30m Session</span>' +
             '</span>' +

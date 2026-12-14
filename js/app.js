@@ -619,32 +619,48 @@
     applyActiveTheme();
     var $root = $('#hl-root');
 
-    if (state.loading) {
+    try {
+      if (state.loading) {
+        $root.html(
+          '<div class="hl-dashboard-bg min-vh-100 d-flex flex-column align-items-center justify-content-center gap-3 p-4">' +
+            C.brandMark(54) +
+            '<div class="font-display fw-bold" style="font-size:1.15rem;">Loading Healthy Life...</div>' +
+          '</div>'
+        );
+        renderModals();
+        return;
+      }
+
+      if (!state.user) {
+        $root.html(P.renderAuthView(state));
+        renderModals();
+        return;
+      }
+
+      if (state.appLocked) {
+        $root.html(P.renderAppLockView(state));
+        renderModals();
+        return;
+      }
+
+      var pageHtml = P.renderPage(state.activePage, state);
+      $root.html(P.renderShellLayout(state, pageHtml));
+      renderModals();
+    } catch (err) {
       $root.html(
-        '<div class="hl-dashboard-bg min-vh-100 d-flex flex-column align-items-center justify-content-center gap-3 p-4">' +
-          C.brandMark(54) +
-          '<div class="font-display fw-bold" style="font-size:1.15rem;">Loading Healthy Life...</div>' +
+        '<div class="hl-dashboard-bg min-vh-100 d-flex align-items-center justify-content-center p-4">' +
+          '<div class="hl-card p-4 text-center d-flex flex-column gap-3" style="max-width:24rem;">' +
+            C.brandMark(44) +
+            '<h2 class="font-display fw-bold mb-0" style="font-size:1.1rem;">Unable to display screen</h2>' +
+            '<p class="text-muted-hl mb-0" style="font-size:0.85rem;">' + D.escapeHtml((err && err.message) || 'Please reload or sign in again.') + '</p>' +
+            '<div class="d-flex justify-content-center gap-2">' +
+              '<button type="button" onclick="window.location.reload()" class="hl-btn-gradient px-3" style="min-height:40px;font-size:12px;">Reload App</button>' +
+              '<button type="button" data-action="logout" class="hl-btn-outline px-3" style="min-height:40px;font-size:12px;">Sign Out</button>' +
+            '</div>' +
+          '</div>' +
         '</div>'
       );
-      renderModals();
-      return;
     }
-
-    if (!state.user) {
-      $root.html(P.renderAuthView(state));
-      renderModals();
-      return;
-    }
-
-    if (state.appLocked) {
-      $root.html(P.renderAppLockView(state));
-      renderModals();
-      return;
-    }
-
-    var pageHtml = P.renderPage(state.activePage, state);
-    $root.html(P.renderShellLayout(state, pageHtml));
-    renderModals();
   }
 
   function renderPageOnly() {
@@ -2744,6 +2760,7 @@
       }
     });
 
+    renderApp();
     bootstrap();
   });
 
