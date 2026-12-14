@@ -1,0 +1,198 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-body: 'DM Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+
+  /* Theme A default: Navy, Royal Blue, Teal, White */
+  --hl-primary: #0f2942;
+  --hl-primary-hover: #173a5e;
+  --hl-accent: #2563eb;
+  --hl-secondary: #0d9488;
+  --hl-soft: #eff6ff;
+  --hl-soft-border: #bfdbfe;
+  --hl-ring-track: #e2e8f0;
+  --hl-canvas: #f2f6fb;
+  --hl-surface: #ffffff;
+  --hl-surface-muted: #eef3f9;
+  --hl-border: #dce5f0;
+  --hl-text: #0f172a;
+  --hl-text-muted: #475569;
+  --hl-dot: rgba(15, 41, 66, 0.08);
+  --hl-gradient: linear-gradient(135deg, #0f2942 0%, #2563eb 55%, #0d9488 100%);
+  --hl-ambient-glow: radial-gradient(900px circle at 92% -4%, rgba(37, 99, 235, 0.14), transparent 55%),
+    radial-gradient(760px circle at 6% 18%, rgba(13, 148, 136, 0.12), transparent 52%),
+    radial-gradient(640px circle at 82% 88%, rgba(15, 41, 66, 0.09), transparent 55%);
+}
+
+[data-theme='theme_b'] {
+  /* Theme B: Pink, Lavender, Purple, White */
+  --hl-primary: #7c3aed;
+  --hl-primary-hover: #6d28d9;
+  --hl-accent: #db2777;
+  --hl-secondary: #a855f7;
+  --hl-soft: #fdf2f8;
+  --hl-soft-border: #fbcfe8;
+  --hl-ring-track: #f3e8ff;
+  --hl-canvas: #faf5fc;
+  --hl-surface: #ffffff;
+  --hl-surface-muted: #f7effc;
+  --hl-border: #ebd8f7;
+  --hl-text: #1e1b2e;
+  --hl-text-muted: #5b5370;
+  --hl-dot: rgba(124, 58, 237, 0.085);
+  --hl-gradient: linear-gradient(135deg, #7c3aed 0%, #a855f7 50%, #db2777 100%);
+  --hl-ambient-glow: radial-gradient(900px circle at 92% -4%, rgba(219, 39, 119, 0.14), transparent 55%),
+    radial-gradient(760px circle at 6% 18%, rgba(168, 85, 247, 0.13), transparent 52%),
+    radial-gradient(640px circle at 82% 88%, rgba(124, 58, 237, 0.1), transparent 55%);
+}
+
+.dark {
+  --hl-canvas: #070e1b;
+  --hl-surface: #0e192d;
+  --hl-surface-muted: #15243e;
+  --hl-border: #1e3252;
+  --hl-text: #f1f5f9;
+  --hl-text-muted: #94a3b8;
+  --hl-ring-track: #1e314f;
+  --hl-soft: rgba(37, 99, 235, 0.16);
+  --hl-soft-border: rgba(59, 130, 246, 0.35);
+  --hl-dot: rgba(148, 163, 184, 0.08);
+  --hl-ambient-glow: radial-gradient(900px circle at 92% -4%, rgba(37, 99, 235, 0.2), transparent 55%),
+    radial-gradient(760px circle at 6% 22%, rgba(13, 148, 136, 0.16), transparent 52%),
+    radial-gradient(640px circle at 82% 88%, rgba(15, 41, 66, 0.22), transparent 55%);
+}
+
+.dark[data-theme='theme_b'] {
+  --hl-canvas: #110a1c;
+  --hl-surface: #1b112b;
+  --hl-surface-muted: #26193b;
+  --hl-border: #3a2658;
+  --hl-text: #faf5ff;
+  --hl-text-muted: #c4b5fd;
+  --hl-ring-track: #3a2757;
+  --hl-soft: rgba(219, 39, 119, 0.17);
+  --hl-soft-border: rgba(236, 72, 153, 0.35);
+  --hl-dot: rgba(216, 180, 254, 0.08);
+  --hl-ambient-glow: radial-gradient(900px circle at 92% -4%, rgba(219, 39, 119, 0.2), transparent 55%),
+    radial-gradient(760px circle at 6% 22%, rgba(168, 85, 247, 0.18), transparent 52%),
+    radial-gradient(640px circle at 82% 88%, rgba(124, 58, 237, 0.18), transparent 55%);
+}
+
+html,
+body {
+  font-family: var(--font-body);
+  background-color: var(--hl-canvas);
+  color: var(--hl-text);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+.hl-dashboard-bg {
+  background-color: var(--hl-canvas);
+  background-image: var(--hl-ambient-glow),
+    linear-gradient(135deg, color-mix(in srgb, var(--hl-accent) 5%, transparent) 0%, transparent 48%, color-mix(in srgb, var(--hl-secondary) 5%, transparent) 100%),
+    linear-gradient(to right, color-mix(in srgb, var(--hl-text) 2.5%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--hl-text) 2.5%, transparent) 1px, transparent 1px),
+    radial-gradient(var(--hl-dot) 1.15px, transparent 1.15px);
+  background-size: 100% 100%, 100% 100%, 56px 56px, 56px 56px, 22px 22px;
+  background-position: 0 0, 0 0, 0 0, 0 0, 0 0;
+}
+
+.hl-hero-gradient {
+  position: relative;
+  overflow: hidden;
+  background-image: linear-gradient(135deg, rgba(8, 15, 32, 0.36) 0%, rgba(8, 15, 32, 0.22) 100%),
+    var(--hl-gradient);
+  box-shadow: 0 18px 40px -18px color-mix(in srgb, var(--hl-primary) 55%, transparent);
+}
+
+.hl-banner-mesh {
+  position: relative;
+  overflow: hidden;
+  background-color: color-mix(in srgb, var(--hl-surface) 95%, transparent);
+  background-image: radial-gradient(560px circle at 96% 8%, color-mix(in srgb, var(--hl-accent) 22%, transparent), transparent 62%),
+    radial-gradient(460px circle at 6% 96%, color-mix(in srgb, var(--hl-secondary) 18%, transparent), transparent 60%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.48), 0 10px 28px -16px rgba(15, 23, 42, 0.14);
+}
+
+.dark .hl-banner-mesh {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 12px 32px -16px rgba(0, 0, 0, 0.45);
+}
+
+.hl-card-sculpt {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 10px 26px -18px rgba(15, 23, 42, 0.14);
+}
+
+.dark .hl-card-sculpt {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 12px 28px -18px rgba(0, 0, 0, 0.45);
+}
+
+h1,
+h2,
+h3,
+h4,
+.font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--hl-accent);
+  outline-offset: 2px;
+}
+
+.hl-card-hover {
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.hl-card-hover:hover {
+  transform: translateY(-2px);
+}
+
+@keyframes hl-wave-drift {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.hl-wave-anim {
+  animation: hl-wave-drift 6s linear infinite;
+}
+
+.hl-wave-anim-slow {
+  animation: hl-wave-drift 9s linear infinite reverse;
+}
+
+.hl-scroll-hide {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.hl-scroll-hide::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+  .hl-card-hover:hover {
+    transform: none;
+  }
+}

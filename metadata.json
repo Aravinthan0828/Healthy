@@ -1,0 +1,6 @@
+{
+  "name": "Healthy Life",
+  "description": "Healthy Life — Personal Fitness, Nutrition, Habits & Lifestyle Management with Excel & Google Sheets Sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
