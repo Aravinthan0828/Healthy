@@ -1,4 +1,4 @@
-const CACHE_NAME = 'healthy-life-static-v5';
+const CACHE_NAME = 'healthy-life-static-v6';
 const CORE_ASSETS = [
   './',
   './index.html',

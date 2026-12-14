@@ -262,11 +262,44 @@
     } catch (e) {}
   }
 
+  function ensurePushServiceWorker() {
+    return navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(function (reg) {
+      if (reg && reg.update) reg.update().catch(function () {});
+      if (reg && reg.active) return reg;
+      return new Promise(function (resolve, reject) {
+        var settled = false;
+        var timer = setTimeout(function () {
+          if (settled) return;
+          settled = true;
+          if (reg && (reg.active || reg.waiting || reg.installing)) {
+            resolve(reg);
+          } else {
+            reject(new Error('Service worker took too long to activate. Please reload the page and try again.'));
+          }
+        }, 8000);
+        navigator.serviceWorker.ready
+          .then(function (readyReg) {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(readyReg || reg);
+          })
+          .catch(function (err) {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (reg && reg.active) resolve(reg);
+            else reject(err);
+          });
+      });
+    });
+  }
+
   function refreshPushStatus() {
     if (!state.user) return Promise.resolve();
     var supportsPush = Boolean('serviceWorker' in navigator && 'PushManager' in global && 'Notification' in global);
-    state.pushStatus.supported = supportsPush && S.isServerMode();
-    if (!supportsPush || !S.isServerMode()) {
+    state.pushStatus.supported = supportsPush;
+    if (!supportsPush) {
       return Promise.resolve();
     }
     return Promise.all([
@@ -280,7 +313,7 @@
       state.pushStatus.supported = Boolean(srvStatus.supported !== false);
       state.pushStatus.subscribedCount = Number(srvStatus.subscribedCount || 0);
       state.pushStatus.subscribed = Boolean(localSub);
-      if (localSub && Notification.permission === 'granted') {
+      if (localSub && Notification.permission === 'granted' && !srvStatus.needsAuth) {
         return S.subscribePush(localSub.toJSON(), detectDeviceLabel())
           .then(function (saved) {
             if (saved && typeof saved.subscribedCount === 'number') {
@@ -305,10 +338,7 @@
           throw new Error('Notification permission was ' + perm + '. Allow notifications in browser settings to receive background alerts.');
         }
         return Promise.all([
-          navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(function (reg) {
-            if (reg && reg.update) reg.update().catch(function () {});
-            return navigator.serviceWorker.ready;
-          }),
+          ensurePushServiceWorker(),
           S.getPushVapidKey(),
         ]);
       })

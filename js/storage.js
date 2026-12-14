@@ -12,17 +12,34 @@
   var serverModePromise = null;
   var isServerAvailable = false;
 
+  function isStaticOnlyOrigin() {
+    if (typeof window === 'undefined') return true;
+    if (window.location.protocol === 'file:') return true;
+    return /\.github\.io$/i.test(window.location.hostname || '');
+  }
+
+  function resolveApiUrls(relPath) {
+    var clean = String(relPath || '').replace(/^\.\//, '');
+    var candidates = ['./' + clean];
+    if (typeof window !== 'undefined' && window.location.pathname && window.location.pathname !== '/') {
+      candidates.push('/' + clean);
+    }
+    return candidates;
+  }
+
   function probeServer(forceRetry) {
     if (serverModePromise && !forceRetry) return serverModePromise;
-    if (typeof window === 'undefined' || window.location.protocol === 'file:') {
+    if (isStaticOnlyOrigin()) {
       isServerAvailable = false;
       return Promise.resolve(false);
     }
-    var attemptProbe = function (timeoutMs) {
+    var attemptUrl = function (url, timeoutMs) {
       var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       var timer = controller ? setTimeout(function () { controller.abort(); }, timeoutMs) : null;
-      return fetch('./api/health', {
+      return fetch(url, {
         cache: 'no-store',
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
         signal: controller ? controller.signal : undefined,
       })
         .then(function (res) {
@@ -36,10 +53,17 @@
           return false;
         });
     };
-    serverModePromise = attemptProbe(5000)
+    var urls = resolveApiUrls('api/health');
+    var attemptProbe = function (timeoutMs) {
+      return attemptUrl(urls[0], timeoutMs).then(function (ok) {
+        if (ok || urls.length < 2) return ok;
+        return attemptUrl(urls[1], timeoutMs);
+      });
+    };
+    serverModePromise = attemptProbe(6000)
       .then(function (ok) {
         if (ok) return true;
-        return attemptProbe(5000);
+        return attemptProbe(6000);
       })
       .then(function (ok) {
         isServerAvailable = ok;
@@ -54,20 +78,28 @@
   function apiFetch(url, options) {
     options = options || {};
     var headers = new Headers(options.headers || {});
+    if (!headers.has('Accept')) {
+      headers.set('Accept', 'application/json');
+    }
     if (!headers.has('Content-Type') && options.body && !(options.body instanceof FormData)) {
       headers.set('Content-Type', 'application/json');
     }
     if (memoryToken && !headers.has('Authorization')) {
       headers.set('Authorization', 'Bearer ' + memoryToken);
     }
-    return fetch(url, Object.assign({}, options, { headers: headers, credentials: 'include' })).then(function (res) {
+    return fetch(url, Object.assign({ cache: 'no-store' }, options, { headers: headers, credentials: 'include' })).then(function (res) {
       var refreshed = res.headers.get('X-Refreshed-Token');
       if (refreshed) memoryToken = refreshed;
-      if (res.status === 204) return undefined;
+      if (res.status === 204) {
+        isServerAvailable = true;
+        return undefined;
+      }
       var ct = res.headers.get('content-type') || '';
       if (ct.indexOf('application/json') !== -1) {
         return res.json().then(function (data) {
           if (!res.ok) throw new Error((data && data.error) || 'Request failed (' + res.status + ')');
+          isServerAvailable = true;
+          serverModePromise = Promise.resolve(true);
           return data;
         });
       }
@@ -1593,48 +1625,95 @@
     },
 
     getPushStatus: function () {
-      return probeServer(true).then(function (srv) {
-        if (!srv) return { supported: false, subscribedCount: 0, subscriptions: [] };
-        return apiFetch('./api/push/status').then(function (res) {
-          return Object.assign({ supported: true }, res || {});
+      if (isStaticOnlyOrigin()) {
+        return Promise.resolve({ supported: false, subscribedCount: 0, subscriptions: [] });
+      }
+      return apiFetch('./api/push/status')
+        .then(function (res) {
+          if (!res || typeof res !== 'object') {
+            return { supported: false, subscribedCount: 0, subscriptions: [] };
+          }
+          return Object.assign({ supported: true }, res);
+        })
+        .catch(function (err) {
+          var msg = String((err && err.message) || '');
+          if (msg.indexOf('401') !== -1 || msg.toLowerCase().indexOf('session') !== -1 || msg.toLowerCase().indexOf('authentication') !== -1) {
+            return { supported: true, subscribedCount: 0, subscriptions: [], needsAuth: true };
+          }
+          return { supported: false, subscribedCount: 0, subscriptions: [] };
         });
-      });
     },
 
     getPushVapidKey: function () {
-      return probeServer(true).then(function (srv) {
-        if (!srv) return { publicKey: '' };
-        return apiFetch('./api/push/vapid-public-key');
+      if (isStaticOnlyOrigin()) {
+        return Promise.reject(new Error('Background web push requires the live Node.js server URL or the Android APK.'));
+      }
+      var urls = resolveApiUrls('api/push/vapid-public-key');
+      var fetchKeyUrl = function (url) {
+        return fetch(url, {
+          cache: 'no-store',
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        }).then(function (res) {
+          var ct = res.headers.get('content-type') || '';
+          if (ct.indexOf('application/json') !== -1) {
+            return res.json().then(function (data) {
+              if (!res.ok || !data || !data.publicKey) {
+                throw new Error((data && data.error) || 'Push server error (' + res.status + ').');
+              }
+              isServerAvailable = true;
+              serverModePromise = Promise.resolve(true);
+              return { publicKey: data.publicKey };
+            });
+          }
+          if (res.status === 401 || res.status === 403 || res.redirected || ct.indexOf('text/html') !== -1) {
+            throw new Error('Preview authentication or session expired (HTTP ' + res.status + '). Please reload the page and sign in again.');
+          }
+          throw new Error('Push server returned status ' + res.status + '. Please refresh and try again.');
+        });
+      };
+      return fetchKeyUrl(urls[0]).catch(function (err) {
+        if (urls.length > 1) {
+          return fetchKeyUrl(urls[1]);
+        }
+        return fetchKeyUrl(urls[0]).catch(function () {
+          throw err;
+        });
       });
     },
 
     subscribePush: function (subscription, deviceLabel) {
-      return probeServer(true).then(function (srv) {
-        if (!srv) throw new Error('Background push server is unreachable right now. Please check your connection or use the Android APK.');
-        return apiFetch('./api/push/subscribe', {
-          method: 'POST',
-          body: JSON.stringify({ subscription: subscription, deviceLabel: deviceLabel }),
-        });
+      if (isStaticOnlyOrigin()) {
+        return Promise.reject(new Error('Background web push requires the live Node.js server URL or the Android APK.'));
+      }
+      return apiFetch('./api/push/subscribe', {
+        method: 'POST',
+        body: JSON.stringify({ subscription: subscription, deviceLabel: deviceLabel }),
+      }).then(function (res) {
+        if (!res || typeof res !== 'object') {
+          throw new Error('Unexpected response from push server. Please refresh the page and sign in again.');
+        }
+        return res;
       });
     },
 
     unsubscribePush: function (endpoint) {
-      return probeServer(true).then(function (srv) {
-        if (!srv) return { ok: true, subscribedCount: 0 };
-        return apiFetch('./api/push/unsubscribe', {
-          method: 'POST',
-          body: JSON.stringify({ endpoint: endpoint }),
-        });
+      if (isStaticOnlyOrigin()) {
+        return Promise.resolve({ ok: true, subscribedCount: 0 });
+      }
+      return apiFetch('./api/push/unsubscribe', {
+        method: 'POST',
+        body: JSON.stringify({ endpoint: endpoint }),
       });
     },
 
     sendTestPush: function (delaySec) {
-      return probeServer(true).then(function (srv) {
-        if (!srv) throw new Error('Background push server is unreachable right now. Please check your connection or use the Android APK.');
-        return apiFetch('./api/push/test', {
-          method: 'POST',
-          body: JSON.stringify({ delaySec: delaySec || 0 }),
-        });
+      if (isStaticOnlyOrigin()) {
+        return Promise.reject(new Error('Background web push requires the live Node.js server URL or the Android APK.'));
+      }
+      return apiFetch('./api/push/test', {
+        method: 'POST',
+        body: JSON.stringify({ delaySec: delaySec || 0 }),
       });
     },
 
