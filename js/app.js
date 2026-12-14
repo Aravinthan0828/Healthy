@@ -169,6 +169,11 @@
       subscribed: false,
       subscribedCount: 0,
       loading: false,
+      relayMode: typeof S.isStaticHost === 'function' ? S.isStaticHost() : false,
+      relayUrl: typeof S.getRemotePushBaseUrl === 'function' ? S.getRemotePushBaseUrl() : '',
+      relayError: '',
+      periodicSyncActive: false,
+      endpoint: '',
       nativeAndroid: Boolean(global.HealthyLifeAndroid && global.HealthyLifeAndroid.isNativeAndroid && global.HealthyLifeAndroid.isNativeAndroid()),
       nativeAlarmCount: 0,
     },
@@ -295,34 +300,76 @@
     });
   }
 
+  function buildPushSyncContext() {
+    var s = state.summary || {};
+    var meals = s.mealsStatus || {};
+    return {
+      timezone: (state.user && state.user.timezone) || 'Asia/Kolkata',
+      reminders: state.reminders || [],
+      dailyState: {
+        date: state.selectedDate || D.formatDateInTz(new Date(), (state.user && state.user.timezone) || 'Asia/Kolkata'),
+        waterMl: Number(s.waterMl || 0),
+        waterGoalMl: Number(s.waterGoalMl || 3000),
+        meals: {
+          Breakfast: Boolean(meals.breakfast),
+          Lunch: Boolean(meals.lunch),
+          Dinner: Boolean(meals.dinner),
+        },
+        sleepMin: Number(s.sleepMin || 0),
+      },
+    };
+  }
+
+  function tryRegisterPeriodicSync(reg) {
+    if (!reg || !reg.periodicSync || typeof reg.periodicSync.register !== 'function') {
+      return Promise.resolve(false);
+    }
+    return reg.periodicSync
+      .register('hl-wellness-sync', { minInterval: 30 * 60 * 1000 })
+      .then(function () {
+        state.pushStatus.periodicSyncActive = true;
+        return true;
+      })
+      .catch(function () { return false; });
+  }
+
   function refreshPushStatus() {
     if (!state.user) return Promise.resolve();
     var supportsPush = Boolean('serviceWorker' in navigator && 'PushManager' in global && 'Notification' in global);
     state.pushStatus.supported = supportsPush;
+    state.pushStatus.relayMode = typeof S.isStaticHost === 'function' ? S.isStaticHost() : false;
+    state.pushStatus.relayUrl = typeof S.getRemotePushBaseUrl === 'function' ? S.getRemotePushBaseUrl() : '';
     if (!supportsPush) {
       return Promise.resolve();
     }
-    return Promise.all([
-      S.getPushStatus().catch(function () { return { supported: false, subscribedCount: 0 }; }),
-      navigator.serviceWorker.ready.then(function (reg) {
+    return navigator.serviceWorker.ready
+      .then(function (reg) {
         return reg.pushManager.getSubscription();
-      }).catch(function () { return null; }),
-    ]).then(function (res) {
-      var srvStatus = res[0] || {};
-      var localSub = res[1];
-      state.pushStatus.supported = Boolean(srvStatus.supported !== false);
-      state.pushStatus.subscribedCount = Number(srvStatus.subscribedCount || 0);
-      state.pushStatus.subscribed = Boolean(localSub);
-      if (localSub && Notification.permission === 'granted' && !srvStatus.needsAuth) {
-        return S.subscribePush(localSub.toJSON(), detectDeviceLabel())
-          .then(function (saved) {
-            if (saved && typeof saved.subscribedCount === 'number') {
-              state.pushStatus.subscribedCount = saved.subscribedCount;
+      })
+      .catch(function () { return null; })
+      .then(function (localSub) {
+        var ep = localSub ? localSub.endpoint : '';
+        state.pushStatus.endpoint = ep;
+        return S.getPushStatus(ep)
+          .catch(function () { return { supported: false, subscribedCount: 0 }; })
+          .then(function (srvStatus) {
+            srvStatus = srvStatus || {};
+            state.pushStatus.supported = Boolean(srvStatus.supported !== false);
+            state.pushStatus.subscribedCount = Number(srvStatus.subscribedCount || 0);
+            state.pushStatus.subscribed = Boolean(localSub && (!srvStatus.relayMode || srvStatus.subscribed !== false));
+            if (localSub && Notification.permission === 'granted' && !srvStatus.needsAuth) {
+              return S.subscribePush(localSub.toJSON(), detectDeviceLabel(), buildPushSyncContext())
+                .then(function (saved) {
+                  state.pushStatus.subscribed = true;
+                  state.pushStatus.relayError = '';
+                  if (saved && typeof saved.subscribedCount === 'number') {
+                    state.pushStatus.subscribedCount = saved.subscribedCount;
+                  }
+                })
+                .catch(function () {});
             }
-          })
-          .catch(function () {});
-      }
-    });
+          });
+      });
   }
 
   function enableBackgroundPush() {
@@ -331,16 +378,20 @@
       return Promise.resolve();
     }
     state.pushStatus.loading = true;
+    state.pushStatus.relayError = '';
     renderPageOnly();
+    var swRegRef = null;
     return Notification.requestPermission()
       .then(function (perm) {
         if (perm !== 'granted') {
           throw new Error('Notification permission was ' + perm + '. Allow notifications in browser settings to receive background alerts.');
         }
-        return Promise.all([
-          ensurePushServiceWorker(),
-          S.getPushVapidKey(),
-        ]);
+        return ensurePushServiceWorker().then(function (reg) {
+          swRegRef = reg;
+          return S.getPushVapidKey().then(function (keyInfo) {
+            return [reg, keyInfo];
+          });
+        });
       })
       .then(function (res) {
         var reg = res[0];
@@ -357,15 +408,28 @@
         });
       })
       .then(function (sub) {
-        return S.subscribePush(sub.toJSON(), detectDeviceLabel());
+        state.pushStatus.endpoint = sub ? sub.endpoint : '';
+        return S.subscribePush(sub.toJSON(), detectDeviceLabel(), buildPushSyncContext());
       })
       .then(function (saved) {
         state.pushStatus.subscribed = true;
+        state.pushStatus.relayError = '';
         state.pushStatus.subscribedCount = Number((saved && saved.subscribedCount) || 1);
+        tryRegisterPeriodicSync(swRegRef);
         notify('Background Mobile Push enabled! Alerts will ring even when the app is closed.', 'success');
       })
       .catch(function (err) {
         var msg = (err && err.message) || 'Could not enable background push.';
+        if (err && err.code === 'PUSH_RELAY_UNAVAILABLE') {
+          state.pushStatus.relayError = msg;
+          if (swRegRef) {
+            tryRegisterPeriodicSync(swRegRef).then(function (ok) {
+              if (ok) renderPageOnly();
+            });
+          }
+          notify(msg, 'info');
+          return;
+        }
         if (msg.indexOf('401') !== -1 || msg.toLowerCase().indexOf('authentication') !== -1 || msg.toLowerCase().indexOf('session') !== -1) {
           msg = 'Please sign out and sign back in once to activate background push alerts on this device.';
         }
@@ -775,6 +839,9 @@
       rebuildActivitiesList();
       autoClearCompletedAlert();
       syncNativeAndroidReminders();
+      if (state.pushStatus.subscribed && state.pushStatus.endpoint && typeof S.syncRemotePushState === 'function') {
+        S.syncRemotePushState(state.pushStatus.endpoint, buildPushSyncContext());
+      }
     });
   }
 
@@ -2630,8 +2697,16 @@
           disableBackgroundPush();
           break;
 
+        case 'save-push-relay-url':
+          var relayInputVal = $('#push-relay-url-input').val();
+          if (typeof S.setRemotePushBaseUrl === 'function') {
+            state.pushStatus.relayUrl = S.setRemotePushBaseUrl(relayInputVal);
+          }
+          enableBackgroundPush();
+          break;
+
         case 'test-bg-push-delayed':
-          S.sendTestPush(5).then(function () {
+          S.sendTestPush(5, state.pushStatus.endpoint).then(function () {
             notify('Background Push scheduled in 5s! Minimize or close the app now to see it ring like WhatsApp.', 'success');
           }).catch(function (err) {
             notify((err && err.message) || 'Could not schedule background push test.', 'error');

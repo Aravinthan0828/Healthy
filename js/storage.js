@@ -7,6 +7,8 @@
   var KNOWN_PASSKEYS_KEY = 'hl_known_passkeys_v1';
   var RESET_KEY = 'hl_static_resets_v1';
   var SESSION_KEY = 'hl_static_session_v1';
+  var PUSH_RELAY_URL_KEY = 'hl_push_server_url_v1';
+  var DEFAULT_PUSH_RELAY_URL = 'https://ais-pre-v5w4fyqgmcaem7rw7gfpyi-325812571258.asia-northeast1.run.app';
 
   var memoryToken = null;
   var serverModePromise = null;
@@ -16,6 +18,70 @@
     if (typeof window === 'undefined') return true;
     if (window.location.protocol === 'file:') return true;
     return /\.github\.io$/i.test(window.location.hostname || '');
+  }
+
+  function normalizePushRelayUrl(raw) {
+    var s = String(raw || '').trim().replace(/\/+$/, '');
+    if (!s) return '';
+    if (!/^https?:\/\//i.test(s)) s = 'https://' + s;
+    return s;
+  }
+
+  function getRemotePushBaseUrl() {
+    try {
+      var saved = normalizePushRelayUrl(localStorage.getItem(PUSH_RELAY_URL_KEY) || '');
+      if (saved) return saved;
+    } catch (e) {}
+    return DEFAULT_PUSH_RELAY_URL;
+  }
+
+  function setRemotePushBaseUrl(raw) {
+    var clean = normalizePushRelayUrl(raw);
+    try {
+      if (clean) localStorage.setItem(PUSH_RELAY_URL_KEY, clean);
+      else localStorage.removeItem(PUSH_RELAY_URL_KEY);
+    } catch (e) {}
+    return getRemotePushBaseUrl();
+  }
+
+  function remoteRelayFetch(path, options) {
+    options = options || {};
+    var base = getRemotePushBaseUrl();
+    if (!base) {
+      var noUrlErr = new Error('No live Push Server URL configured.');
+      noUrlErr.code = 'PUSH_RELAY_UNAVAILABLE';
+      return Promise.reject(noUrlErr);
+    }
+    var headers = new Headers(options.headers || {});
+    if (!headers.has('Accept')) headers.set('Accept', 'application/json');
+    if (!headers.has('Content-Type') && options.body) headers.set('Content-Type', 'application/json');
+    return fetch(base + path, Object.assign({ cache: 'no-store', credentials: 'omit' }, options, { headers: headers }))
+      .then(function (res) {
+        var ct = res.headers.get('content-type') || '';
+        if (ct.indexOf('application/json') !== -1) {
+          return res.json().then(function (data) {
+            if (!res.ok) {
+              var apiErr = new Error((data && data.error) || 'Push server error (' + res.status + ').');
+              if (res.status === 401 || res.status === 403 || res.status === 404) {
+                apiErr.code = 'PUSH_RELAY_UNAVAILABLE';
+              }
+              throw apiErr;
+            }
+            return data;
+          });
+        }
+        var htmlErr = new Error('The Push Server URL requires publishing/sign-in or returned HTTP ' + res.status + '.');
+        htmlErr.code = 'PUSH_RELAY_UNAVAILABLE';
+        throw htmlErr;
+      })
+      .catch(function (err) {
+        if (!err || !err.code) {
+          var wrapped = new Error('Cannot reach push relay at ' + base + '. Publish the live app URL or install the Android APK.');
+          wrapped.code = 'PUSH_RELAY_UNAVAILABLE';
+          throw wrapped;
+        }
+        throw err;
+      });
   }
 
   function resolveApiUrls(relPath) {
@@ -1624,16 +1690,44 @@
       });
     },
 
-    getPushStatus: function () {
+    isStaticHost: function () {
+      return isStaticOnlyOrigin();
+    },
+
+    getDefaultPushRelayUrl: function () {
+      return DEFAULT_PUSH_RELAY_URL;
+    },
+
+    getRemotePushBaseUrl: function () {
+      return getRemotePushBaseUrl();
+    },
+
+    setRemotePushBaseUrl: function (url) {
+      return setRemotePushBaseUrl(url);
+    },
+
+    getPushStatus: function (localEndpoint) {
       if (isStaticOnlyOrigin()) {
-        return Promise.resolve({ supported: false, subscribedCount: 0, subscriptions: [] });
+        if (!localEndpoint) {
+          return Promise.resolve({ supported: true, relayMode: true, relayUrl: getRemotePushBaseUrl(), subscribedCount: 0, subscriptions: [] });
+        }
+        return remoteRelayFetch('/api/push/remote/status', {
+          method: 'POST',
+          body: JSON.stringify({ endpoint: localEndpoint }),
+        })
+          .then(function (res) {
+            return Object.assign({ supported: true, relayMode: true, relayUrl: getRemotePushBaseUrl() }, res || {});
+          })
+          .catch(function () {
+            return { supported: true, relayMode: true, relayUrl: getRemotePushBaseUrl(), subscribedCount: 0, subscriptions: [] };
+          });
       }
       return apiFetch('./api/push/status')
         .then(function (res) {
           if (!res || typeof res !== 'object') {
             return { supported: false, subscribedCount: 0, subscriptions: [] };
           }
-          return Object.assign({ supported: true }, res);
+          return Object.assign({ supported: true, relayMode: false }, res);
         })
         .catch(function (err) {
           var msg = String((err && err.message) || '');
@@ -1646,7 +1740,14 @@
 
     getPushVapidKey: function () {
       if (isStaticOnlyOrigin()) {
-        return Promise.reject(new Error('Background web push requires the live Node.js server URL or the Android APK.'));
+        return remoteRelayFetch('/api/push/vapid-public-key', { method: 'GET' }).then(function (data) {
+          if (!data || !data.publicKey) {
+            var e = new Error('Push relay did not return a VAPID key.');
+            e.code = 'PUSH_RELAY_UNAVAILABLE';
+            throw e;
+          }
+          return { publicKey: data.publicKey };
+        });
       }
       var urls = resolveApiUrls('api/push/vapid-public-key');
       var fetchKeyUrl = function (url) {
@@ -1682,9 +1783,19 @@
       });
     },
 
-    subscribePush: function (subscription, deviceLabel) {
+    subscribePush: function (subscription, deviceLabel, syncContext) {
       if (isStaticOnlyOrigin()) {
-        return Promise.reject(new Error('Background web push requires the live Node.js server URL or the Android APK.'));
+        var ctx = syncContext || {};
+        return remoteRelayFetch('/api/push/remote/subscribe', {
+          method: 'POST',
+          body: JSON.stringify({
+            subscription: subscription,
+            deviceLabel: deviceLabel,
+            timezone: ctx.timezone || 'Asia/Kolkata',
+            reminders: ctx.reminders || [],
+            dailyState: ctx.dailyState || {},
+          }),
+        });
       }
       return apiFetch('./api/push/subscribe', {
         method: 'POST',
@@ -1697,9 +1808,27 @@
       });
     },
 
+    syncRemotePushState: function (endpoint, syncContext) {
+      if (!isStaticOnlyOrigin() || !endpoint) return Promise.resolve({ ok: true, skipped: true });
+      var ctx = syncContext || {};
+      return remoteRelayFetch('/api/push/remote/sync', {
+        method: 'POST',
+        body: JSON.stringify({
+          endpoint: endpoint,
+          timezone: ctx.timezone || 'Asia/Kolkata',
+          reminders: ctx.reminders || [],
+          dailyState: ctx.dailyState || {},
+        }),
+      }).catch(function () { return { ok: false }; });
+    },
+
     unsubscribePush: function (endpoint) {
       if (isStaticOnlyOrigin()) {
-        return Promise.resolve({ ok: true, subscribedCount: 0 });
+        if (!endpoint) return Promise.resolve({ ok: true, subscribedCount: 0 });
+        return remoteRelayFetch('/api/push/remote/unsubscribe', {
+          method: 'POST',
+          body: JSON.stringify({ endpoint: endpoint }),
+        }).catch(function () { return { ok: true, subscribedCount: 0 }; });
       }
       return apiFetch('./api/push/unsubscribe', {
         method: 'POST',
@@ -1707,9 +1836,12 @@
       });
     },
 
-    sendTestPush: function (delaySec) {
+    sendTestPush: function (delaySec, endpoint) {
       if (isStaticOnlyOrigin()) {
-        return Promise.reject(new Error('Background web push requires the live Node.js server URL or the Android APK.'));
+        return remoteRelayFetch('/api/push/remote/test', {
+          method: 'POST',
+          body: JSON.stringify({ endpoint: endpoint || '', delaySec: delaySec || 0 }),
+        });
       }
       return apiFetch('./api/push/test', {
         method: 'POST',

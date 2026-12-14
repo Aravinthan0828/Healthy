@@ -56,6 +56,11 @@ import {
   saveUserPushSubscription,
   removeUserPushSubscription,
   sendTestPushToUser,
+  getRemotePushSubscriptionByEndpoint,
+  saveRemotePushSubscription,
+  syncRemotePushSubscription,
+  removeRemotePushSubscription,
+  sendTestRemotePush,
   startPushScheduler,
 } from './server/pushService.ts';
 
@@ -415,6 +420,17 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '8mb' }));
   startPushScheduler();
+
+  app.use(['/api/push', '/api/health'], (req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
 
   // Healthcheck
   app.get('/api/health', (_req, res) => {
@@ -1416,6 +1432,63 @@ async function startServer() {
         res.status(400).json({
           error: 'No device is subscribed for background push yet. Tap Enable Background Push first.',
         });
+        return;
+      }
+      res.json({ ok: true, ...result });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to send test push notification.' });
+    }
+  });
+
+  // ── CROSS-ORIGIN REMOTE PUSH RELAY (FOR GITHUB PAGES / STATIC PWAs) ────────
+  app.post('/api/push/remote/status', (req, res) => {
+    const endpoint = String(req.body?.endpoint || '').trim();
+    const existing = endpoint ? getRemotePushSubscriptionByEndpoint(endpoint) : undefined;
+    res.json({
+      supported: true,
+      subscribed: Boolean(existing),
+      subscribedCount: existing ? 1 : 0,
+    });
+  });
+
+  app.post('/api/push/remote/subscribe', (req, res) => {
+    try {
+      const sub = req.body?.subscription || req.body;
+      const saved = saveRemotePushSubscription(sub, {
+        deviceLabel: sanitizeString(req.body?.deviceLabel || 'Mobile / Browser Device', 80),
+        timezone: sanitizeString(req.body?.timezone || 'Asia/Kolkata', 60) || 'Asia/Kolkata',
+        reminders: Array.isArray(req.body?.reminders) ? req.body.reminders : [],
+        dailyState: req.body?.dailyState && typeof req.body.dailyState === 'object' ? req.body.dailyState : {},
+      });
+      res.json({ ok: true, id: saved.id, subscribedCount: 1 });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Could not register remote push device.' });
+    }
+  });
+
+  app.post('/api/push/remote/sync', (req, res) => {
+    const endpoint = String(req.body?.endpoint || '').trim();
+    const updated = syncRemotePushSubscription(endpoint, {
+      timezone: req.body?.timezone ? sanitizeString(req.body.timezone, 60) : undefined,
+      reminders: Array.isArray(req.body?.reminders) ? req.body.reminders : undefined,
+      dailyState: req.body?.dailyState && typeof req.body.dailyState === 'object' ? req.body.dailyState : undefined,
+    });
+    res.json({ ok: true, synced: updated });
+  });
+
+  app.post('/api/push/remote/unsubscribe', (req, res) => {
+    const endpoint = String(req.body?.endpoint || '').trim();
+    const removed = removeRemotePushSubscription(endpoint);
+    res.json({ ok: true, removed, subscribedCount: 0 });
+  });
+
+  app.post('/api/push/remote/test', async (req, res) => {
+    try {
+      const endpoint = String(req.body?.endpoint || '').trim();
+      const delaySec = Number(req.body?.delaySec || 0);
+      const result = await sendTestRemotePush(endpoint, delaySec);
+      if (result.subscriptions === 0) {
+        res.status(400).json({ error: 'This device is not subscribed yet. Tap Enable Background Push first.' });
         return;
       }
       res.json({ ok: true, ...result });

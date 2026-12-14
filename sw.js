@@ -1,4 +1,4 @@
-const CACHE_NAME = 'healthy-life-static-v6';
+const CACHE_NAME = 'healthy-life-static-v7';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -115,7 +115,7 @@ self.addEventListener('notificationclick', (event) => {
     targetUrl = './?page=sleep';
   }
 
-  const resolvedUrl = new URL(targetUrl, self.location.origin + '/').href;
+  const resolvedUrl = new URL(targetUrl, self.registration.scope || self.location.href).href;
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
@@ -136,5 +136,24 @@ self.addEventListener('notificationclick', (event) => {
         return self.clients.openWindow(resolvedUrl);
       }
     })
+  );
+});
+
+self.addEventListener('periodicsync', (event) => {
+  if (event.tag !== 'hl-wellness-sync') return;
+  event.waitUntil(
+    self.registration.showNotification('Healthy Life Reminder', {
+      body: 'Hydration & wellness check-in: Drink +200 ml water and log your meals!',
+      icon: './assets/icons/pwa-192x192.png',
+      badge: './assets/icons/pwa-192x192.png',
+      tag: 'hl_periodic_checkin',
+      renotify: true,
+      vibrate: [200, 100, 200],
+      data: { url: './?page=water', reminderKey: 'water', actionType: 'water' },
+      actions: [
+        { action: 'log_water', title: '+200 ml Done' },
+        { action: 'open', title: 'Open App' },
+      ],
+    }).catch(() => {})
   );
 });

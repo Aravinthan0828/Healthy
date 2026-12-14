@@ -2604,6 +2604,28 @@
             '</div>' +
           '</div>' +
 
+          ((push.relayMode && !push.subscribed && !push.nativeAndroid && push.relayError)
+            ? '<div class="hl-soft-box p-3 d-flex flex-column gap-2" style="font-size:12px;">' +
+                '<div class="fw-bold d-flex align-items-center gap-2">' +
+                  D.iconSvg('smartphone', 16) +
+                  '<span>Connect Live Push Server or Install Android APK</span>' +
+                '</div>' +
+                '<p class="text-muted-hl mb-0">' + D.escapeHtml(push.relayError) +
+                  (push.periodicSyncActive ? ' Chrome Periodic Background Sync is enabled as a fallback.' : '') +
+                '</p>' +
+                '<div class="d-flex flex-column flex-sm-row gap-2">' +
+                  '<input type="url" id="push-relay-url-input" value="' + D.escapeHtml(push.relayUrl || '') + '" placeholder="https://your-live-server-url" class="form-control hl-input hl-input-sm flex-grow-1"/>' +
+                  '<button type="button" data-action="save-push-relay-url" class="hl-btn-primary px-3 flex-shrink-0" style="min-height:36px;font-size:12px;">Connect &amp; Enable</button>' +
+                '</div>' +
+                '<div class="d-flex flex-wrap gap-2 pt-1">' +
+                  (push.relayUrl
+                    ? '<a href="' + D.escapeHtml(push.relayUrl) + '" class="hl-btn-outline text-decoration-none" style="min-height:36px;font-size:12px;">Open Live Server App</a>'
+                    : '') +
+                  '<button type="button" data-action="open-android-modal" class="hl-btn-outline" style="min-height:36px;font-size:12px;">' + D.iconSvg('smartphone', 14) + '<span>Download Android APK Project</span></button>' +
+                '</div>' +
+              '</div>'
+            : '') +
+
           '<div class="row g-2 pt-2 hl-divider-top">' +
             smartRoutine.map(function (item) {
               return (

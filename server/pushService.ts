@@ -10,6 +10,7 @@ import { formatDateInTz } from '../src/shared/types.ts';
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const VAPID_PATH = path.join(DATA_DIR, 'vapid.json');
 const SUBS_PATH = path.join(DATA_DIR, 'push_subscriptions.json');
+const REMOTE_SUBS_PATH = path.join(DATA_DIR, 'remote_push_subscriptions.json');
 
 export interface PushSubscriptionKeys {
   p256dh: string;
@@ -22,6 +23,26 @@ export interface StoredPushSubscription {
   endpoint: string;
   keys: PushSubscriptionKeys;
   deviceLabel: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RemoteDailyState {
+  date?: string;
+  waterMl?: number;
+  waterGoalMl?: number;
+  meals?: { Breakfast?: boolean; Lunch?: boolean; Dinner?: boolean };
+  sleepMin?: number;
+}
+
+export interface StoredRemotePushSubscription {
+  id: string;
+  endpoint: string;
+  keys: PushSubscriptionKeys;
+  deviceLabel: string;
+  timezone: string;
+  reminders: Array<Record<string, any>>;
+  dailyState: RemoteDailyState;
   createdAt: string;
   updatedAt: string;
 }
@@ -179,6 +200,157 @@ function removeEndpointGlobally(endpoint: string) {
   const all = loadAllSubscriptions();
   const next = all.filter((s) => s.endpoint !== endpoint);
   if (next.length !== all.length) saveAllSubscriptions(next);
+
+  const remoteAll = loadAllRemoteSubscriptions();
+  const remoteNext = remoteAll.filter((s) => s.endpoint !== endpoint);
+  if (remoteNext.length !== remoteAll.length) saveAllRemoteSubscriptions(remoteNext);
+}
+
+function loadAllRemoteSubscriptions(): StoredRemotePushSubscription[] {
+  try {
+    if (!fs.existsSync(REMOTE_SUBS_PATH)) return [];
+    const raw = fs.readFileSync(REMOTE_SUBS_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveAllRemoteSubscriptions(list: StoredRemotePushSubscription[]) {
+  ensureDataDir();
+  fs.writeFileSync(REMOTE_SUBS_PATH, JSON.stringify(list, null, 2));
+}
+
+export function getRemotePushSubscriptionByEndpoint(endpoint: string): StoredRemotePushSubscription | undefined {
+  const ep = String(endpoint || '').trim();
+  if (!ep) return undefined;
+  return loadAllRemoteSubscriptions().find((s) => s.endpoint === ep);
+}
+
+export function saveRemotePushSubscription(
+  sub: { endpoint?: string; keys?: { p256dh?: string; auth?: string } },
+  opts?: {
+    deviceLabel?: string;
+    timezone?: string;
+    reminders?: Array<Record<string, any>>;
+    dailyState?: RemoteDailyState;
+  }
+): StoredRemotePushSubscription {
+  const endpoint = String(sub?.endpoint || '').trim();
+  const p256dh = String(sub?.keys?.p256dh || '').trim();
+  const auth = String(sub?.keys?.auth || '').trim();
+  if (!endpoint || !endpoint.startsWith('https://') || !p256dh || !auth) {
+    throw new Error('Invalid push subscription payload.');
+  }
+
+  const now = new Date().toISOString();
+  const all = loadAllRemoteSubscriptions();
+  const idx = all.findIndex((s) => s.endpoint === endpoint);
+  const reminders = Array.isArray(opts?.reminders) ? opts!.reminders.slice(0, 50) : [];
+  const dailyState = opts?.dailyState && typeof opts.dailyState === 'object' ? opts.dailyState : {};
+  const timezone = String(opts?.timezone || 'Asia/Kolkata').trim() || 'Asia/Kolkata';
+  const deviceLabel = String(opts?.deviceLabel || 'Mobile / Browser Device').slice(0, 80);
+
+  if (idx !== -1) {
+    const updated: StoredRemotePushSubscription = {
+      ...all[idx],
+      keys: { p256dh, auth },
+      deviceLabel,
+      timezone,
+      reminders: reminders.length > 0 ? reminders : all[idx].reminders,
+      dailyState: Object.keys(dailyState).length > 0 ? dailyState : all[idx].dailyState,
+      updatedAt: now,
+    };
+    all[idx] = updated;
+    saveAllRemoteSubscriptions(all);
+    return updated;
+  }
+
+  const created: StoredRemotePushSubscription = {
+    id: `rsub_${crypto.randomUUID().slice(0, 12)}`,
+    endpoint,
+    keys: { p256dh, auth },
+    deviceLabel,
+    timezone,
+    reminders,
+    dailyState,
+    createdAt: now,
+    updatedAt: now,
+  };
+  all.push(created);
+  saveAllRemoteSubscriptions(all);
+  return created;
+}
+
+export function syncRemotePushSubscription(
+  endpoint: string,
+  opts: {
+    timezone?: string;
+    reminders?: Array<Record<string, any>>;
+    dailyState?: RemoteDailyState;
+  }
+): boolean {
+  const ep = String(endpoint || '').trim();
+  if (!ep) return false;
+  const all = loadAllRemoteSubscriptions();
+  const idx = all.findIndex((s) => s.endpoint === ep);
+  if (idx === -1) return false;
+  all[idx] = {
+    ...all[idx],
+    timezone: opts.timezone ? String(opts.timezone).trim() : all[idx].timezone,
+    reminders: Array.isArray(opts.reminders) ? opts.reminders.slice(0, 50) : all[idx].reminders,
+    dailyState: opts.dailyState && typeof opts.dailyState === 'object' ? opts.dailyState : all[idx].dailyState,
+    updatedAt: new Date().toISOString(),
+  };
+  saveAllRemoteSubscriptions(all);
+  return true;
+}
+
+export function removeRemotePushSubscription(endpoint: string): number {
+  const ep = String(endpoint || '').trim();
+  if (!ep) return 0;
+  const all = loadAllRemoteSubscriptions();
+  const next = all.filter((s) => s.endpoint !== ep);
+  const removed = all.length - next.length;
+  if (removed > 0) saveAllRemoteSubscriptions(next);
+  return removed;
+}
+
+export async function sendTestRemotePush(
+  endpoint: string,
+  delaySec = 0
+): Promise<{ scheduled: boolean; delaySec: number; subscriptions: number; sent?: number }> {
+  const sub = getRemotePushSubscriptionByEndpoint(endpoint);
+  if (!sub) {
+    return { scheduled: false, delaySec: 0, subscriptions: 0, sent: 0 };
+  }
+  const safeDelay = Math.max(0, Math.min(20, Math.round(Number(delaySec) || 0)));
+  const payload: PushMessagePayload = {
+    title: 'Healthy Life Reminder',
+    body: 'Hydration & wellness check-in: Drink +200 ml water now! (Background Push Active)',
+    tag: 'hl_water_test',
+    url: './?page=water',
+    reminderKey: 'water',
+    actionType: 'water',
+  };
+  const fakeStored: StoredPushSubscription = {
+    id: sub.id,
+    userId: sub.id,
+    endpoint: sub.endpoint,
+    keys: sub.keys,
+    deviceLabel: sub.deviceLabel,
+    createdAt: sub.createdAt,
+    updatedAt: sub.updatedAt,
+  };
+  if (safeDelay === 0) {
+    const ok = await sendPushNotification(fakeStored, payload);
+    return { scheduled: false, delaySec: 0, subscriptions: 1, sent: ok ? 1 : 0 };
+  }
+  setTimeout(() => {
+    void sendPushNotification(fakeStored, payload);
+  }, safeDelay * 1000);
+  return { scheduled: true, delaySec: safeDelay, subscriptions: 1 };
 }
 
 export async function sendPushNotification(
@@ -436,49 +608,38 @@ function getFiredSet(userId: string, date: string): Set<string> {
 
 export async function evaluateAndDispatchDuePushes(): Promise<void> {
   const allSubs = loadAllSubscriptions();
-  if (allSubs.length === 0) return;
+  const remoteSubs = loadAllRemoteSubscriptions();
+  if (allSubs.length === 0 && remoteSubs.length === 0) return;
 
   const userIdsWithSubs = new Set(allSubs.map((s) => s.userId));
   const users = getWorksheetRows('Users') as StoredUserRow[];
   const now = new Date();
 
-  for (const userRow of users) {
-    const userId = String(userRow.user_id);
-    if (!userIdsWithSubs.has(userId)) continue;
-
-    const profile = serializeUserProfile(userRow);
-    if (profile.privacy && profile.privacy.allowLocalReminders === false) continue;
-
-    const tz = profile.timezone || 'Asia/Kolkata';
+  const dispatchRemindersForSchedule = async (
+    scopeId: string,
+    tz: string,
+    reminders: Array<Record<string, any>>,
+    state: {
+      waterMl: number;
+      waterGoalMl: number;
+      meals: Record<string, boolean>;
+      sleepMin: number;
+    },
+    sendFn: (payload: PushMessagePayload) => Promise<void>
+  ) => {
     const today = formatDateInTz(now, tz);
     const { minutes: nowMin, weekday } = getTimePartsInTz(now, tz);
     const isWeekday = weekday >= 1 && weekday <= 5;
-
-    const waterGoalMl = Math.round((profile.goals?.waterLitres || 3) * 1000);
-    const waterMl = getUserRows('Water_Tracking', userId)
-      .filter((r) => r.date === today)
-      .reduce((s, r) => s + Number(r.amount_ml || 0), 0);
-    const foodRows = getUserRows('Food_Tracking', userId).filter((r) => r.date === today);
-    const meals: Record<string, boolean> = {
-      Breakfast: foodRows.some((r) => r.meal_type === 'Breakfast'),
-      Lunch: foodRows.some((r) => r.meal_type === 'Lunch'),
-      Dinner: foodRows.some((r) => r.meal_type === 'Dinner'),
-    };
-    const sleepMin = getUserRows('Sleep_Tracking', userId)
-      .filter((r) => r.date === today)
-      .reduce((s, r) => s + Number(r.duration_min || 0), 0);
-
-    const reminders = getUserRows('Notifications', userId);
-    const firedSet = getFiredSet(userId, today);
+    const firedSet = getFiredSet(scopeId, today);
 
     for (const r of reminders) {
       const enabled = String(r.enabled) === 'true' || r.enabled === true;
       if (!enabled) continue;
 
       const cfg = getEffectiveReminderConfig(r);
-      if (cfg.reminder_key === 'water' && waterMl >= waterGoalMl) continue;
-      if (cfg.mealType && meals[cfg.mealType]) continue;
-      if (cfg.reminder_key === 'bedtime' && sleepMin > 0) continue;
+      if (cfg.reminder_key === 'water' && state.waterMl >= state.waterGoalMl) continue;
+      if (cfg.mealType && state.meals[cfg.mealType]) continue;
+      if (cfg.reminder_key === 'bedtime' && state.sleepMin > 0) continue;
 
       let hit = false;
       let slotHhmm = '';
@@ -518,7 +679,7 @@ export async function evaluateAndDispatchDuePushes(): Promise<void> {
           ? './?page=sleep'
           : './?page=notifications';
 
-      await sendPushToUser(userId, {
+      await sendFn({
         title: 'Healthy Life Reminder',
         body: cfg.title,
         tag: `hl_${cfg.reminder_key || 'reminder'}`,
@@ -528,6 +689,69 @@ export async function evaluateAndDispatchDuePushes(): Promise<void> {
         mealType: cfg.mealType,
       });
     }
+  };
+
+  for (const userRow of users) {
+    const userId = String(userRow.user_id);
+    if (!userIdsWithSubs.has(userId)) continue;
+
+    const profile = serializeUserProfile(userRow);
+    if (profile.privacy && profile.privacy.allowLocalReminders === false) continue;
+
+    const tz = profile.timezone || 'Asia/Kolkata';
+    const today = formatDateInTz(now, tz);
+    const waterGoalMl = Math.round((profile.goals?.waterLitres || 3) * 1000);
+    const waterMl = getUserRows('Water_Tracking', userId)
+      .filter((r) => r.date === today)
+      .reduce((s, r) => s + Number(r.amount_ml || 0), 0);
+    const foodRows = getUserRows('Food_Tracking', userId).filter((r) => r.date === today);
+    const meals: Record<string, boolean> = {
+      Breakfast: foodRows.some((r) => r.meal_type === 'Breakfast'),
+      Lunch: foodRows.some((r) => r.meal_type === 'Lunch'),
+      Dinner: foodRows.some((r) => r.meal_type === 'Dinner'),
+    };
+    const sleepMin = getUserRows('Sleep_Tracking', userId)
+      .filter((r) => r.date === today)
+      .reduce((s, r) => s + Number(r.duration_min || 0), 0);
+    const reminders = getUserRows('Notifications', userId);
+
+    await dispatchRemindersForSchedule(
+      userId,
+      tz,
+      reminders,
+      { waterMl, waterGoalMl, meals, sleepMin },
+      async (payload) => {
+        await sendPushToUser(userId, payload);
+      }
+    );
+  }
+
+  for (const rsub of remoteSubs) {
+    const tz = rsub.timezone || 'Asia/Kolkata';
+    const today = formatDateInTz(now, tz);
+    const isToday = rsub.dailyState?.date === today;
+    const state = {
+      waterMl: isToday ? Number(rsub.dailyState?.waterMl || 0) : 0,
+      waterGoalMl: Number(rsub.dailyState?.waterGoalMl || 3000),
+      meals: {
+        Breakfast: Boolean(isToday && rsub.dailyState?.meals?.Breakfast),
+        Lunch: Boolean(isToday && rsub.dailyState?.meals?.Lunch),
+        Dinner: Boolean(isToday && rsub.dailyState?.meals?.Dinner),
+      },
+      sleepMin: isToday ? Number(rsub.dailyState?.sleepMin || 0) : 0,
+    };
+    const fakeSub: StoredPushSubscription = {
+      id: rsub.id,
+      userId: rsub.id,
+      endpoint: rsub.endpoint,
+      keys: rsub.keys,
+      deviceLabel: rsub.deviceLabel,
+      createdAt: rsub.createdAt,
+      updatedAt: rsub.updatedAt,
+    };
+    await dispatchRemindersForSchedule(`remote_${rsub.id}`, tz, rsub.reminders || [], state, async (payload) => {
+      await sendPushNotification(fakeSub, payload);
+    });
   }
 }
 
