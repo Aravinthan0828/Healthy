@@ -27,16 +27,9 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Healthy Life" />
 
-    <!-- GitHub Pages compatible asset paths -->
-    <link
-      rel="apple-touch-icon"
-      href="%BASE_URL%apple-touch-icon.png"
-    />
-    <link
-      rel="icon"
-      type="image/svg+xml"
-      href="%BASE_URL%icon.svg"
-    />
+    <!-- Correct relative asset paths -->
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
 
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -50,6 +43,7 @@
   <body>
     <div id="root"></div>
 
-    <script type="module" src="%BASE_URL%src/main.tsx"></script>
+    <!-- Vite automatically bundles this entry point -->
+    <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
