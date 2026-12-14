@@ -241,7 +241,7 @@ textarea:focus-visible {
 }
 
 .hl-hero-rings-panel {
-  background-color: rgba(59, 16, 36, 0.26);
+  background-color: color-mix(in srgb, var(--hl-primary) 42%, rgba(15, 23, 42, 0.26));
   border: 1px solid rgba(255, 255, 255, 0.24);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
@@ -533,8 +533,9 @@ textarea:focus-visible {
   top: 0;
   z-index: 25;
   height: 54px;
-  background-color: color-mix(in srgb, var(--hl-surface) 92%, transparent);
-  border-bottom: 1px solid var(--hl-border);
+  background-color: color-mix(in srgb, var(--hl-surface) 90%, var(--hl-soft));
+  border-top: 2.5px solid var(--hl-accent);
+  border-bottom: 1.5px solid color-mix(in srgb, var(--hl-accent) 26%, var(--hl-border));
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
 }
@@ -614,8 +615,9 @@ textarea:focus-visible {
   top: 0;
   z-index: 20;
   height: 50px;
-  border-bottom: 1px solid var(--hl-border);
-  background-color: color-mix(in srgb, var(--hl-surface) 90%, transparent);
+  border-top: 2.5px solid var(--hl-accent);
+  border-bottom: 1.5px solid color-mix(in srgb, var(--hl-accent) 26%, var(--hl-border));
+  background-color: color-mix(in srgb, var(--hl-surface) 90%, var(--hl-soft));
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
 }
@@ -668,8 +670,8 @@ textarea:focus-visible {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   align-items: center;
-  border-top: 1px solid var(--hl-border);
-  background-color: color-mix(in srgb, var(--hl-surface) 94%, transparent);
+  border-top: 2px solid color-mix(in srgb, var(--hl-accent) 32%, var(--hl-border));
+  background-color: color-mix(in srgb, var(--hl-surface) 92%, var(--hl-soft));
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
 }
@@ -848,7 +850,7 @@ textarea:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
-  background-color: rgba(35, 12, 24, 0.56);
+  background-color: rgba(15, 23, 42, 0.56);
   padding: 0.875rem;
   backdrop-filter: blur(5px);
   -webkit-backdrop-filter: blur(5px);
@@ -863,7 +865,7 @@ textarea:focus-visible {
   border: 1px solid var(--hl-border);
   background-color: var(--hl-surface);
   color: var(--hl-text);
-  box-shadow: 0 25px 50px -12px rgba(45, 10, 28, 0.35);
+  box-shadow: 0 25px 50px -12px rgba(15, 23, 42, 0.35);
 }
 
 .hl-drawer-backdrop {
@@ -872,7 +874,7 @@ textarea:focus-visible {
   z-index: 1045;
   display: flex;
   justify-content: flex-end;
-  background-color: rgba(35, 12, 24, 0.5);
+  background-color: rgba(15, 23, 42, 0.5);
   backdrop-filter: blur(4px);
 }
 
@@ -925,12 +927,12 @@ textarea:focus-visible {
   font-size: 0.84rem;
   font-weight: 600;
   color: #ffffff;
-  box-shadow: 0 12px 28px -6px rgba(40, 12, 25, 0.32);
+  box-shadow: 0 12px 28px -6px rgba(15, 23, 42, 0.32);
   animation: hl-fade-slide 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .hl-toast-success {
-  background: linear-gradient(135deg, #be185d 0%, #db2777 100%);
+  background: var(--hl-gradient);
 }
 
 .hl-toast-error {
@@ -938,7 +940,7 @@ textarea:focus-visible {
 }
 
 .hl-toast-info {
-  background: linear-gradient(135deg, #4338ca 0%, #6d28d9 100%);
+  background: linear-gradient(135deg, var(--hl-primary) 0%, var(--hl-accent) 100%);
 }
 
 /* Water Wave Drift */
@@ -997,7 +999,7 @@ textarea:focus-visible {
   gap: 0.375rem;
   border-radius: 0.75rem;
   background-color: #ffffff;
-  color: #831843;
+  color: var(--hl-primary);
   padding: 0.5rem 0.875rem;
   font-size: 0.75rem;
   font-weight: 700;
@@ -1007,7 +1009,7 @@ textarea:focus-visible {
 }
 
 .hl-quick-btn-light:hover {
-  background-color: #fff0f6;
+  background-color: var(--hl-soft);
 }
 
 .hl-quick-btn-glass {

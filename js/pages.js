@@ -40,9 +40,51 @@
     );
   }
 
+  function renderPasswordStrengthBox(pw, confirmPw, showConfirm) {
+    var v = D.validatePassword(pw || '');
+    var barColor = v.score <= 1 ? '#e11d48' : v.score <= 3 ? '#d97706' : v.score === 4 ? 'var(--hl-accent)' : '#059669';
+    var barPct = Math.round((v.score / v.maxScore) * 100);
+    var rules = [
+      ['length', '8+ characters'],
+      ['upper', 'Uppercase (A-Z)'],
+      ['lower', 'Lowercase (a-z)'],
+      ['number', 'Number (0-9)'],
+      ['special', 'Special (!@#$%)'],
+    ];
+    var confirmMatch = Boolean(showConfirm && confirmPw && pw === confirmPw);
+    var confirmMismatch = Boolean(showConfirm && confirmPw && pw !== confirmPw);
+
+    return (
+      '<div class="hl-muted-box p-2 p-sm-3 d-flex flex-column gap-2" style="font-size:11px;">' +
+        '<div class="d-flex align-items-center justify-content-between gap-2">' +
+          '<span class="fw-semibold text-muted-hl">Password Strength</span>' +
+          '<span class="fw-bold" style="color:' + (pw ? barColor : 'var(--hl-text-muted)') + ';">' + (pw ? v.label : 'Enter password') + '</span>' +
+        '</div>' +
+        '<div class="hl-progress-track" style="height:6px;"><div class="hl-progress-fill" style="width:' + (pw ? barPct : 0) + '%;background:' + barColor + ';"></div></div>' +
+        '<div class="row g-1">' +
+          rules.map(function (r) {
+            var ok = Boolean(v.checks[r[0]]);
+            return (
+              '<div class="col-6 col-sm-4 d-flex align-items-center gap-1" style="color:' + (ok ? '#059669' : 'var(--hl-text-muted)') + ';">' +
+                D.iconSvg(ok ? 'checkCircle' : 'info', 12) +
+                '<span class="text-truncate fw-medium">' + r[1] + '</span>' +
+              '</div>'
+            );
+          }).join('') +
+        '</div>' +
+        (confirmMatch
+          ? '<div class="fw-semibold d-flex align-items-center gap-1" style="color:#059669;">' + D.iconSvg('checkCircle', 12) + '<span>Passwords match</span></div>'
+          : confirmMismatch
+          ? '<div class="fw-semibold d-flex align-items-center gap-1" style="color:#e11d48;">' + D.iconSvg('alertCircle', 12) + '<span>Passwords do not match</span></div>'
+          : '') +
+      '</div>'
+    );
+  }
+
   function renderAuthView(state) {
     var screen = state.authScreen || 'login';
     var theme = state.previewTheme || 'theme_b';
+    var isBlue = theme === 'theme_a';
     var dark = Boolean(state.previewDark);
     var heroImg = (D.THEME_IMAGES[theme] || D.THEME_IMAGES.theme_b).hero;
     var mealPreviewImg = theme === 'theme_b' ? D.THEME_IMAGES.theme_b.breakfast : D.THEME_IMAGES.theme_a.lunch;
@@ -51,6 +93,8 @@
     var age = D.calculateAgeFromDob(dob);
     var avatarPreview = state.regDraft.profile_picture || D.getDefaultAvatar(gender, theme);
     var suggestedThemeName = D.THEME_META[D.getSuggestedThemeForGender(gender)].name;
+    var todayIso = D.formatDateInTz(new Date(), 'Asia/Kolkata');
+    var knownPasskeys = (global.HLStorage && global.HLStorage.getKnownPasskeys) ? global.HLStorage.getKnownPasskeys() : [];
 
     var formHtml = '';
     if (screen === 'login') {
@@ -99,7 +143,7 @@
             '</button>' +
             '<button type="button" data-action="biometric-login" ' + (state.busy ? 'disabled' : '') + ' class="hl-btn-outline w-100">' +
               '<span style="color:var(--hl-accent);">' + D.iconSvg('fingerprint', 16) + '</span>' +
-              '<span>Sign in with Biometric Passkey</span>' +
+              '<span>' + (knownPasskeys.length ? 'Sign in with Biometric Passkey (' + knownPasskeys.length + ' saved)' : 'Sign in with Biometric Passkey / PIN') + '</span>' +
             '</button>' +
           '</div>' +
           '<p class="text-center text-muted-hl mb-0" style="font-size:0.875rem;">' +
@@ -135,18 +179,18 @@
           '<div class="row g-3">' +
             '<div class="col-12">' +
               '<label class="form-label fw-semibold mb-1" style="font-size:12px;">Full Name *</label>' +
-              '<input type="text" id="reg-name" required value="' + D.escapeHtml(state.regDraft.full_name) + '" ' +
+              '<input type="text" id="reg-name" required minlength="2" value="' + D.escapeHtml(state.regDraft.full_name) + '" ' +
               'placeholder="Arjun Kumar / Priya Sharma" class="form-control hl-input"/>' +
             '</div>' +
             '<div class="col-12 col-sm-6">' +
               '<label class="form-label fw-semibold mb-1" style="font-size:12px;">Date of Birth * ' +
                 '<span id="reg-age-badge" class="tabular-nums opacity-75">' + (dob ? '(' + age + ' yrs)' : '') + '</span>' +
               '</label>' +
-              '<input type="date" id="reg-dob" required value="' + D.escapeHtml(dob) + '" class="form-control hl-input"/>' +
+              '<input type="date" id="reg-dob" required max="' + todayIso + '" value="' + D.escapeHtml(dob) + '" class="form-control hl-input"/>' +
             '</div>' +
             '<div class="col-12 col-sm-6">' +
-              '<label class="form-label fw-semibold mb-1" style="font-size:12px;">Mobile Number *</label>' +
-              '<input type="tel" id="reg-mobile" required value="' + D.escapeHtml(state.regDraft.mobile) + '" ' +
+              '<label class="form-label fw-semibold mb-1" style="font-size:12px;">Mobile Number * (10+ digits)</label>' +
+              '<input type="tel" id="reg-mobile" required minlength="10" value="' + D.escapeHtml(state.regDraft.mobile) + '" ' +
               'placeholder="+91 98765 43210" class="form-control hl-input"/>' +
             '</div>' +
             '<div class="col-12">' +
@@ -170,14 +214,29 @@
               'placeholder="you@example.com" class="form-control hl-input"/>' +
             '</div>' +
             '<div class="col-12 col-sm-6">' +
-              '<label class="form-label fw-semibold mb-1" style="font-size:12px;">Password *</label>' +
-              '<input type="password" id="reg-password" required minlength="6" value="' + D.escapeHtml(state.regDraft.password) + '" ' +
-              'placeholder="Min 6 characters" class="form-control hl-input"/>' +
+              '<label class="form-label fw-semibold mb-1" style="font-size:12px;">Password * (8+ chars, strong)</label>' +
+              '<div class="position-relative">' +
+                '<input type="' + (state.showRegPass ? 'text' : 'password') + '" id="reg-password" required minlength="8" value="' + D.escapeHtml(state.regDraft.password) + '" ' +
+                'placeholder="Min 8 strong chars" class="form-control hl-input pe-5"/>' +
+                '<button type="button" data-action="toggle-reg-pass" aria-label="Toggle password visibility" ' +
+                'class="btn position-absolute top-50 end-0 translate-middle-y border-0 bg-transparent opacity-75" style="color:var(--hl-text);min-width:40px;min-height:38px;">' +
+                  D.iconSvg(state.showRegPass ? 'eyeOff' : 'eye', 16) +
+                '</button>' +
+              '</div>' +
             '</div>' +
             '<div class="col-12 col-sm-6">' +
               '<label class="form-label fw-semibold mb-1" style="font-size:12px;">Confirm Password *</label>' +
-              '<input type="password" id="reg-confirm" required minlength="6" value="' + D.escapeHtml(state.regDraft.confirm_password) + '" ' +
-              'placeholder="Re-enter password" class="form-control hl-input"/>' +
+              '<div class="position-relative">' +
+                '<input type="' + (state.showRegPass ? 'text' : 'password') + '" id="reg-confirm" required minlength="8" value="' + D.escapeHtml(state.regDraft.confirm_password) + '" ' +
+                'placeholder="Re-enter password" class="form-control hl-input pe-5"/>' +
+                '<button type="button" data-action="toggle-reg-pass" aria-label="Toggle confirm password visibility" ' +
+                'class="btn position-absolute top-50 end-0 translate-middle-y border-0 bg-transparent opacity-75" style="color:var(--hl-text);min-width:40px;min-height:38px;">' +
+                  D.iconSvg(state.showRegPass ? 'eyeOff' : 'eye', 16) +
+                '</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="col-12" id="reg-pw-meter">' +
+              renderPasswordStrengthBox(state.regDraft.password, state.regDraft.confirm_password, true) +
             '</div>' +
           '</div>' +
           '<button type="submit" ' + (state.busy ? 'disabled' : '') + ' class="hl-btn-gradient w-100 mt-1">' +
@@ -226,9 +285,18 @@
                   'placeholder="Enter 6-digit code" class="form-control hl-input font-mono"/>' +
                 '</div>' +
                 '<div>' +
-                  '<label class="form-label fw-semibold mb-1" style="font-size:0.84rem;">New Password</label>' +
-                  '<input type="password" id="reset-new-pass" required minlength="6" value="' + D.escapeHtml(state.forgotDraft.newPassword) + '" ' +
-                  'placeholder="Minimum 6 characters" class="form-control hl-input"/>' +
+                  '<label class="form-label fw-semibold mb-1" style="font-size:0.84rem;">New Password (8+ chars, strong)</label>' +
+                  '<div class="position-relative">' +
+                    '<input type="' + (state.showResetPass ? 'text' : 'password') + '" id="reset-new-pass" required minlength="8" value="' + D.escapeHtml(state.forgotDraft.newPassword) + '" ' +
+                    'placeholder="Minimum 8 strong characters" class="form-control hl-input pe-5"/>' +
+                    '<button type="button" data-action="toggle-reset-pass" aria-label="Toggle password visibility" ' +
+                    'class="btn position-absolute top-50 end-0 translate-middle-y border-0 bg-transparent opacity-75" style="color:var(--hl-text);min-width:40px;min-height:38px;">' +
+                      D.iconSvg(state.showResetPass ? 'eyeOff' : 'eye', 16) +
+                    '</button>' +
+                  '</div>' +
+                '</div>' +
+                '<div id="reset-pw-meter">' +
+                  renderPasswordStrengthBox(state.forgotDraft.newPassword, '', false) +
                 '</div>' +
                 '<button type="submit" ' + (state.busy ? 'disabled' : '') + ' class="hl-btn-gradient w-100">' +
                   (state.busy ? 'Updating...' : 'Update Password') +
@@ -286,10 +354,10 @@
               '<div class="hl-card p-0 overflow-hidden w-100 d-flex flex-column justify-content-between">' +
                 '<div class="position-relative flex-grow-1 overflow-hidden" style="min-height:260px;">' +
                   '<img src="' + heroImg + '" alt="Healthy Life personal wellness showcase" referrerpolicy="no-referrer" class="w-100 h-100 object-fit-cover" style="min-height:260px;"/>' +
-                  '<div class="position-absolute top-0 start-0 end-0 bottom-0" style="background:linear-gradient(to top, rgba(46,11,29,0.88), rgba(74,21,49,0.34), rgba(0,0,0,0.08));"></div>' +
+                  '<div class="position-absolute top-0 start-0 end-0 bottom-0" style="background:' + (isBlue ? 'linear-gradient(to top, rgba(8,21,44,0.88), rgba(15,41,66,0.36), rgba(0,0,0,0.08))' : 'linear-gradient(to top, rgba(46,11,29,0.88), rgba(74,21,49,0.34), rgba(0,0,0,0.08))') + ';"></div>' +
                   '<svg aria-hidden="true" viewBox="0 0 320 140" class="position-absolute top-0 end-0" style="width:220px;height:140px;opacity:0.24;pointer-events:none;">' +
                     '<circle cx="272" cy="24" r="96" fill="none" stroke="#ffffff" stroke-width="1.2"/>' +
-                    '<circle cx="272" cy="24" r="64" fill="none" stroke="#fbcfe8" stroke-width="1.2" stroke-dasharray="5 5"/>' +
+                    '<circle cx="272" cy="24" r="64" fill="none" stroke="' + (isBlue ? '#7dd3fc' : '#fbcfe8') + '" stroke-width="1.2" stroke-dasharray="5 5"/>' +
                     '<path d="M220 22 C240 2, 272 2, 290 22 C272 42, 240 42, 220 22 Z" fill="rgba(255,255,255,0.16)"/>' +
                   '</svg>' +
                   '<div class="position-absolute bottom-0 start-0 end-0 p-3 p-sm-4 text-white">' +
@@ -325,7 +393,7 @@
 
                   '<div class="position-relative row g-3 pt-3 hl-divider-top align-items-center" style="z-index:2;">' +
                     '<div class="col-12 col-sm-7 d-flex align-items-center gap-3">' +
-                      C.concentricRings({ waterPct: 82, exercisePct: 90, habitsPct: 80, overallPct: 84, size: 122 }) +
+                      C.concentricRings({ waterPct: 82, exercisePct: 90, habitsPct: 80, overallPct: 84, size: 122, theme: theme }) +
                       '<div class="d-flex flex-column gap-2" style="font-size:12px;">' +
                         '<div class="d-flex align-items-center gap-2">' +
                           '<span class="hl-soft-box d-flex align-items-center justify-content-center border-0" style="width:24px;height:24px;color:var(--hl-accent);">' + D.iconSvg('droplets', 14) + '</span>' +
@@ -516,7 +584,19 @@
           '</div>' +
 
           '<main class="flex-grow-1 container-xxl px-3 px-sm-4 py-3 py-sm-4 hl-main-scroll min-w-0">' +
+            '<div id="hl-reminder-banner-root">' + renderReminderAlertBanner(state.activeReminderAlert) + '</div>' +
             '<div id="hl-page-content" class="hl-fade-in">' + bodyHtml + '</div>' +
+            '<footer class="mt-4 pt-3 hl-divider-top d-none d-lg-flex align-items-center justify-content-between gap-3 text-muted-hl" style="font-size:12px;">' +
+              '<span class="d-inline-flex align-items-center gap-2">' +
+                '<span class="rounded-circle flex-shrink-0" style="width:8px;height:8px;background:var(--hl-gradient);"></span>' +
+                '<span>Healthy Life · ' + D.escapeHtml((D.THEME_META[user.theme_preset] || D.THEME_META.theme_b).name) + '</span>' +
+              '</span>' +
+              '<div class="d-flex align-items-center gap-3">' +
+                '<button type="button" data-action="nav-page" data-page="notifications" class="btn btn-link p-0 text-decoration-none fw-semibold" style="color:var(--hl-accent);font-size:12px;">Smart Alerts</button>' +
+                '<button type="button" data-action="toggle-theme" class="btn btn-link p-0 text-decoration-none fw-semibold" style="color:var(--hl-accent);font-size:12px;">Switch Theme</button>' +
+                '<button type="button" data-action="nav-page" data-page="reports" class="btn btn-link p-0 text-decoration-none fw-semibold" style="color:var(--hl-accent);font-size:12px;">Reports &amp; Export</button>' +
+              '</div>' +
+            '</footer>' +
           '</main>' +
         '</div>' +
 
@@ -579,8 +659,102 @@
     );
   }
 
+  function renderReminderAlertBanner(alertObj) {
+    if (!alertObj) return '';
+    var actionHtml = '';
+    if (alertObj.actionType === 'water') {
+      actionHtml = (
+        '<button type="button" data-action="alert-quick-water" data-ml="200" class="hl-btn-gradient py-1 px-3" style="min-height:36px;font-size:12px;">' +
+          D.iconSvg('droplets', 14) + '<span>+200 ml Water</span>' +
+        '</button>'
+      );
+    } else if (alertObj.actionType === 'meal' && alertObj.mealType) {
+      actionHtml = (
+        '<button type="button" data-action="alert-log-meal" data-meal="' + D.escapeHtml(alertObj.mealType) + '" class="hl-btn-gradient py-1 px-3" style="min-height:36px;font-size:12px;">' +
+          D.iconSvg('utensils', 14) + '<span>Log ' + D.escapeHtml(alertObj.mealType) + '</span>' +
+        '</button>'
+      );
+    } else if (alertObj.actionType === 'sleep') {
+      actionHtml = (
+        '<button type="button" data-action="nav-page" data-page="sleep" data-dismiss-alert="1" class="hl-btn-gradient py-1 px-3" style="min-height:36px;font-size:12px;">' +
+          D.iconSvg('bed', 14) + '<span>Log Sleep Now</span>' +
+        '</button>'
+      );
+    }
+    return (
+      '<div class="hl-soft-box p-3 mb-3 d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 hl-fade-in" ' +
+      'style="border-color:var(--hl-accent);box-shadow:0 10px 24px -14px color-mix(in srgb, var(--hl-accent) 45%, transparent);">' +
+        '<div class="d-flex align-items-center gap-2 min-w-0">' +
+          '<span class="rounded-3 d-flex align-items-center justify-content-center text-white flex-shrink-0" style="width:36px;height:36px;background:var(--hl-gradient);">' +
+            D.iconSvg('bellRing', 18) +
+          '</span>' +
+          '<div class="min-w-0">' +
+            '<div class="fw-bold text-truncate" style="font-size:0.875rem;color:var(--hl-primary);">' + D.escapeHtml(alertObj.title) + '</div>' +
+            '<div class="text-muted-hl tabular-nums" style="font-size:12px;">Triggered at ' + D.escapeHtml(alertObj.timeLabel || '') + ' · ' + D.escapeHtml(alertObj.scheduleLabel || '') + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="d-flex align-items-center gap-2 flex-shrink-0">' +
+          actionHtml +
+          '<button type="button" data-action="dismiss-reminder-alert" class="hl-btn-outline py-1 px-3" style="min-height:36px;font-size:12px;background:var(--hl-surface);">Dismiss</button>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function renderBiometricModal(mode, opts) {
+    opts = opts || {};
+    var isSetup = mode === 'setup';
+    var known = Array.isArray(opts.knownPinUsers) ? opts.knownPinUsers : [];
+    return (
+      '<div class="hl-backdrop-modal" id="hl-biometric-backdrop">' +
+        '<div role="dialog" aria-modal="true" class="hl-modal-panel p-4 d-flex flex-column gap-3" style="max-width:27rem;">' +
+          '<div class="d-flex align-items-start justify-content-between gap-2">' +
+            '<div class="d-flex align-items-center gap-3">' +
+              '<div class="rounded-4 d-flex align-items-center justify-content-center text-white flex-shrink-0" style="width:42px;height:42px;background:var(--hl-gradient);">' +
+                D.iconSvg('fingerprint', 20) +
+              '</div>' +
+              '<div>' +
+                '<h3 class="font-display fw-bold mb-0" style="font-size:1.05rem;">' + (isSetup ? 'Set Device Biometric PIN Passkey' : 'Biometric / Quick-Unlock Passkey') + '</h3>' +
+                '<p class="text-muted-hl mb-0 mt-1" style="font-size:12px;">' + (isSetup ? 'Create a 4–6 digit Device PIN passkey that works everywhere (including embedded preview).' : 'Enter your email and 4–6 digit Biometric PIN Passkey to sign in instantly.') + '</p>' +
+              '</div>' +
+            '</div>' +
+            '<button type="button" data-action="close-biometric-modal" aria-label="Close biometric dialog" class="hl-icon-btn flex-shrink-0">' + D.iconSvg('x', 16) + '</button>' +
+          '</div>' +
+          (opts.note ? '<div class="hl-soft-box p-2 p-sm-3" style="font-size:12px;">' + D.escapeHtml(opts.note) + '</div>' : '') +
+          '<form id="hl-biometric-pin-form" data-mode="' + (isSetup ? 'setup' : 'login') + '" class="d-flex flex-column gap-3">' +
+            (!isSetup
+              ? '<div>' +
+                  '<label class="form-label fw-semibold mb-1" style="font-size:12px;">Account Email *</label>' +
+                  '<input type="email" id="bio-pin-email" required value="' + D.escapeHtml(opts.email || '') + '" placeholder="you@example.com" class="form-control hl-input"/>' +
+                  (known.length > 0
+                    ? '<div class="d-flex flex-wrap gap-1 mt-2">' +
+                        known.map(function (k) {
+                          return '<button type="button" data-action="pick-bio-email" data-email="' + D.escapeHtml(k.email) + '" class="hl-btn-outline py-1 px-2" style="min-height:30px;font-size:11px;">' + D.escapeHtml(k.email) + '</button>';
+                        }).join('') +
+                      '</div>'
+                    : '') +
+                '</div>'
+              : '<div>' +
+                  '<label class="form-label fw-semibold mb-1" style="font-size:12px;">Passkey Label</label>' +
+                  '<input type="text" id="bio-pin-label" value="' + D.escapeHtml(opts.deviceName || 'My Device Biometric PIN') + '" placeholder="My Phone / Browser" class="form-control hl-input"/>' +
+                '</div>') +
+            '<div>' +
+              '<label class="form-label fw-semibold mb-1" style="font-size:12px;">4 to 6 Digit Passkey PIN *</label>' +
+              '<input type="password" inputmode="numeric" pattern="[0-9]{4,6}" minlength="4" maxlength="6" id="bio-pin-code" required placeholder="••••••" class="form-control hl-input font-mono text-center fw-bold" style="letter-spacing:0.35em;font-size:1.1rem;"/>' +
+            '</div>' +
+            '<div class="d-flex justify-content-end gap-2 pt-1">' +
+              '<button type="button" data-action="close-biometric-modal" class="hl-btn-outline" style="min-height:40px;font-size:12px;">Cancel</button>' +
+              '<button type="submit" class="hl-btn-gradient" style="min-height:40px;font-size:12px;">' + D.iconSvg('fingerprint', 15) + '<span>' + (isSetup ? 'Save Biometric PIN' : 'Unlock & Sign In') + '</span></button>' +
+            '</div>' +
+          '</form>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
   function renderWelcomeModal(user) {
     if (!user) return '';
+    var isBlue = user.theme_preset === 'theme_a';
     var tz = user.timezone || 'Asia/Kolkata';
     var todayStr = D.formatDateInTz(new Date(), tz);
     var dayIndex = Math.abs(todayStr.split('').reduce(function (acc, ch) { return acc + ch.charCodeAt(0); }, 0)) % D.DAILY_MOTIVATIONS.length;
@@ -596,11 +770,11 @@
     var heroImg = (D.THEME_IMAGES[user.theme_preset] || D.THEME_IMAGES.theme_b).hero;
 
     return (
-      '<div class="hl-backdrop-modal">' +
+      '<div class="hl-backdrop-modal" id="hl-welcome-backdrop">' +
         '<div role="dialog" aria-modal="true" class="hl-modal-panel overflow-hidden" style="max-width:32rem;">' +
           '<div class="position-relative w-100 overflow-hidden" style="height:160px;">' +
             '<img src="' + heroImg + '" alt="Healthy Life morning wellness" referrerpolicy="no-referrer" class="w-100 h-100 object-fit-cover"/>' +
-            '<div class="position-absolute top-0 start-0 end-0 bottom-0" style="background:linear-gradient(to top, rgba(46,11,29,0.88), rgba(74,21,49,0.34), transparent);"></div>' +
+            '<div class="position-absolute top-0 start-0 end-0 bottom-0" style="background:' + (isBlue ? 'linear-gradient(to top, rgba(8,21,44,0.88), rgba(15,41,66,0.36), transparent)' : 'linear-gradient(to top, rgba(46,11,29,0.88), rgba(74,21,49,0.34), transparent)') + ';"></div>' +
             '<div class="position-absolute bottom-0 start-0 end-0 p-3 p-sm-4 text-white">' +
               '<div class="d-flex align-items-center gap-2 fw-medium" style="font-size:12px;color:rgba(255,255,255,0.88);">' +
                 D.iconSvg('sun', 14) +
@@ -794,6 +968,13 @@
     var waterPct = Math.min(100, Math.round((s.waterMl / Math.max(1, s.waterGoalMl)) * 100));
     var trend = state.weeklyTrend && state.weeklyTrend.length ? state.weeklyTrend : [s];
 
+    var isBlueHero = user.theme_preset === 'theme_a';
+    var heroSvgAccent = isBlueHero ? '#7dd3fc' : '#fbcfe8';
+    var heroLeafFill = isBlueHero ? 'rgba(125,211,252,0.22)' : 'rgba(251,207,232,0.2)';
+    var cardPhotoScrim = isBlueHero
+      ? 'linear-gradient(to top, rgba(8,21,44,0.88), rgba(15,41,66,0.36), rgba(0,0,0,0.08))'
+      : 'linear-gradient(to top, rgba(46,11,29,0.88), rgba(74,21,49,0.34), rgba(0,0,0,0.08))';
+
     return (
       '<div class="d-flex flex-column gap-4">' +
         C.dateRibbon(selectedDate, tz) +
@@ -803,10 +984,10 @@
             '<div class="hl-hero-gradient w-100 rounded-4 p-3 p-sm-4 p-xl-5 d-flex flex-column justify-content-between gap-4" style="border-radius:1.5rem !important;">' +
               '<svg aria-hidden="true" viewBox="0 0 380 200" class="position-absolute top-0 end-0 h-100" style="width:min(360px,82%);opacity:0.22;pointer-events:none;">' +
                 '<circle cx="315" cy="24" r="128" fill="none" stroke="#ffffff" stroke-width="1.4"/>' +
-                '<circle cx="315" cy="24" r="92" fill="none" stroke="#fbcfe8" stroke-width="1.4" stroke-dasharray="6 6"/>' +
+                '<circle cx="315" cy="24" r="92" fill="none" stroke="' + heroSvgAccent + '" stroke-width="1.4" stroke-dasharray="6 6"/>' +
                 '<circle cx="315" cy="24" r="56" fill="none" stroke="#ffffff" stroke-width="1.2" stroke-opacity="0.7"/>' +
                 '<path d="M262 24 C290 -2, 326 -2, 346 24 C326 50, 290 50, 262 24 Z" fill="rgba(255,255,255,0.22)"/>' +
-                '<path d="M284 78 C306 54, 338 54, 356 78 C338 102, 306 102, 284 78 Z" fill="rgba(251,207,232,0.2)"/>' +
+                '<path d="M284 78 C306 54, 338 54, 356 78 C338 102, 306 102, 284 78 Z" fill="' + heroLeafFill + '"/>' +
                 '<path d="M0 165 Q 95 112, 190 152 T 380 116" fill="none" stroke="#ffffff" stroke-width="1.4"/>' +
               '</svg>' +
               '<div class="position-relative d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-3 gap-sm-4" style="z-index:2;">' +
@@ -823,11 +1004,11 @@
                   '</div>' +
                 '</div>' +
                 '<div class="hl-hero-rings-panel d-flex flex-wrap align-items-center justify-content-center justify-content-sm-end gap-3 flex-shrink-0 rounded-4 px-3 py-3">' +
-                  C.concentricRings({ waterPct: waterPct, exercisePct: exercisePct, habitsPct: habitPct, overallPct: s.completionPct, size: 124, inverted: true }) +
+                  C.concentricRings({ waterPct: waterPct, exercisePct: exercisePct, habitsPct: habitPct, overallPct: s.completionPct, size: 124, inverted: true, theme: user.theme_preset }) +
                   '<div class="d-flex flex-column gap-1 fw-semibold tabular-nums text-white" style="font-size:11px;">' +
-                    '<div class="d-flex align-items-center gap-2"><span class="rounded-circle flex-shrink-0" style="width:8px;height:8px;background:#fbcfe8;"></span><span>Water ' + waterPct + '%</span></div>' +
+                    '<div class="d-flex align-items-center gap-2"><span class="rounded-circle flex-shrink-0" style="width:8px;height:8px;background:' + heroSvgAccent + ';"></span><span>Water ' + waterPct + '%</span></div>' +
                     '<div class="d-flex align-items-center gap-2"><span class="rounded-circle flex-shrink-0 bg-white" style="width:8px;height:8px;"></span><span>Move ' + exercisePct + '%</span></div>' +
-                    '<div class="d-flex align-items-center gap-2"><span class="rounded-circle flex-shrink-0" style="width:8px;height:8px;background:#86efac;"></span><span>Habits ' + habitPct + '%</span></div>' +
+                    '<div class="d-flex align-items-center gap-2"><span class="rounded-circle flex-shrink-0" style="width:8px;height:8px;background:' + (isBlueHero ? '#5eead4' : '#86efac') + ';"></span><span>Habits ' + habitPct + '%</span></div>' +
                   '</div>' +
                 '</div>' +
               '</div>' +
@@ -835,7 +1016,8 @@
               '<div class="position-relative pt-3" style="border-top:1px solid rgba(255,255,255,0.22);z-index:2;">' +
                 '<div class="fw-semibold mb-2" style="font-size:12px;color:rgba(255,255,255,0.88);">One-Tap Quick Actions</div>' +
                 '<div class="d-flex flex-wrap gap-2">' +
-                  '<button type="button" data-action="quick-water" data-ml="250" class="hl-quick-btn-light">' + D.iconSvg('plus', 14) + '<span>250 ml Water</span></button>' +
+                  '<button type="button" data-action="quick-water" data-ml="200" class="hl-quick-btn-light">' + D.iconSvg('plus', 14) + '<span>200 ml Water</span></button>' +
+                  '<button type="button" data-action="quick-water" data-ml="250" class="hl-quick-btn-glass">' + D.iconSvg('droplets', 14) + '<span>+250 ml</span></button>' +
                   '<button type="button" data-action="quick-water" data-ml="500" class="hl-quick-btn-glass">' + D.iconSvg('droplets', 14) + '<span>+500 ml</span></button>' +
                   '<button type="button" data-action="quick-walk" class="hl-quick-btn-glass">' + D.iconSvg('footprints', 14) + '<span>+15m Walk</span></button>' +
                   '<button type="button" data-action="nav-page" data-page="nutrition" class="hl-quick-btn-glass">' + D.iconSvg('utensils', 14) + '<span>Add Meal</span></button>' +
@@ -848,9 +1030,9 @@
           '<div class="col-12 col-lg-5 d-flex">' +
             '<div class="hl-card p-0 overflow-hidden w-100 position-relative" style="min-height:260px;background-color:var(--hl-surface-muted);">' +
               '<img src="' + heroImg + '" alt="Personalized fitness focus" referrerpolicy="no-referrer" class="w-100 h-100 object-fit-cover position-absolute top-0 start-0"/>' +
-              '<div class="position-absolute top-0 start-0 end-0 bottom-0" style="background:linear-gradient(to top, rgba(46,11,29,0.88), rgba(74,21,49,0.34), rgba(0,0,0,0.08));"></div>' +
+              '<div class="position-absolute top-0 start-0 end-0 bottom-0" style="background:' + cardPhotoScrim + ';"></div>' +
               '<svg aria-hidden="true" viewBox="0 0 280 90" class="position-absolute top-0 end-0" style="width:180px;opacity:0.2;pointer-events:none;">' +
-                '<circle cx="240" cy="18" r="62" fill="none" stroke="#fbcfe8" stroke-width="1.2" stroke-dasharray="4 4"/>' +
+                '<circle cx="240" cy="18" r="62" fill="none" stroke="' + heroSvgAccent + '" stroke-width="1.2" stroke-dasharray="4 4"/>' +
               '</svg>' +
               '<div class="position-relative h-100 p-3 p-sm-4 d-flex flex-wrap align-items-end justify-content-between gap-3 text-white" style="z-index:2;">' +
                 '<div class="min-w-0 flex-grow-1">' +
@@ -989,10 +1171,11 @@
 
               '<div class="hl-7day-grid">' +
                 trend.map(function (day) {
-                  var weekday = new Intl.DateTimeFormat('en-US', { weekday: 'short' }).format(new Date(day.date + 'T12:00:00Z'));
-                  var isSel = day.date === selectedDate;
+                  var dayDate = day.date || selectedDate;
+                  var weekday = new Intl.DateTimeFormat('en-US', { weekday: 'short' }).format(new Date(dayDate + 'T12:00:00Z'));
+                  var isSel = dayDate === selectedDate;
                   return (
-                    '<button type="button" data-action="select-date" data-date="' + day.date + '" title="' + day.date + ': ' + day.completionPct + '% completion" ' +
+                    '<button type="button" data-action="select-date" data-date="' + dayDate + '" title="' + dayDate + ': ' + day.completionPct + '% completion" ' +
                     'class="hl-7day-bar-col border-0 bg-transparent d-flex flex-column align-items-center h-100 justify-content-end gap-2 p-0">' +
                       '<span class="fw-semibold tabular-nums" style="font-size:11px;color:' + (isSel ? 'var(--hl-accent)' : 'var(--hl-text-muted)') + ';">' + day.completionPct + '%</span>' +
                       '<div class="hl-7day-bar-track w-100 flex-grow-1 rounded-3 d-flex align-items-end p-1 border" style="max-width:42px;background-color:var(--hl-surface-muted);border-color:' + (isSel ? 'var(--hl-soft-border)' : 'transparent') + ';">' +
@@ -1175,7 +1358,7 @@
                 C.waterWaveVessel({ percent: pct, litresLabel: (totalMl / 1000).toFixed(2) + ' L', size: 148 }) +
                 '<div class="w-100 flex-grow-1 row g-2">' +
                   '<div class="col-6 col-sm-12"><div class="hl-surface-box p-3"><div class="text-muted-hl" style="font-size:12px;">Total Consumed</div><div class="mt-1 fw-extrabold tabular-nums" style="font-size:1.125rem;">' + totalMl + ' ml</div></div></div>' +
-                  '<div class="col-6 col-sm-12"><div class="hl-surface-box p-3"><div class="text-muted-hl" style="font-size:12px;">Remaining Target</div><div class="mt-1 fw-bold tabular-nums" style="font-size:1.125rem;color:var(--hl-secondary);">' + remainingMl + ' ml</div></div></div>' +
+                  '<div class="col-6 col-sm-12"><div class="hl-surface-box p-3"><div class="text-muted-hl" style="font-size:12px;">Remaining (' + Math.ceil(remainingMl / 200) + ' × 200ml cups)</div><div class="mt-1 fw-bold tabular-nums" style="font-size:1.125rem;color:var(--hl-secondary);">' + remainingMl + ' ml</div></div></div>' +
                 '</div>' +
               '</div>' +
               '<form id="water-goal-form" class="pt-3 hl-divider-top d-flex flex-wrap align-items-end gap-2 gap-sm-3">' +
@@ -1192,12 +1375,12 @@
             '<div class="hl-card h-100 d-flex flex-column gap-4">' +
               '<div>' +
                 '<h3 class="fw-bold mb-0" style="font-size:1rem;">Quick Add &amp; Custom Hydration</h3>' +
-                '<p class="text-muted-hl mb-0 mt-1" style="font-size:12px;">Tap a preset glass size or record a custom amount with time.</p>' +
+                '<p class="text-muted-hl mb-0 mt-1" style="font-size:12px;">Tap a preset glass size (every 30m reminder adds 200 ml in 1 tap) or record a custom amount.</p>' +
               '</div>' +
               '<div class="row g-2">' +
-                [[100, 'Small sip'], [250, 'Standard glass'], [500, 'Bottle']].map(function (p) {
+                [[100, 'Small sip'], [200, 'Cup (200 ml)'], [250, 'Glass'], [500, 'Bottle']].map(function (p) {
                   return (
-                    '<div class="col-4">' +
+                    '<div class="col-6 col-sm-3">' +
                       '<button type="button" data-action="add-water-preset" data-ml="' + p[0] + '" ' +
                       'class="hl-soft-box w-100 p-2 d-flex flex-column align-items-center justify-content-center gap-1 fw-bold" ' +
                       'style="min-height:58px;color:var(--hl-primary);cursor:pointer;">' +
@@ -2084,6 +2267,9 @@
     var hNum = Number(draft.heightCm) || 170;
     var wNum = Number(draft.weightKg) || 68;
     var liveBmi = Math.round((wNum / ((hNum / 100) * (hNum / 100))) * 10) / 10;
+    var bmiInfo = D.evaluateBmiCategory(liveBmi);
+    var waistNum = Number(draft.waistCm) || 0;
+    var whtRatio = waistNum > 0 && hNum > 0 ? (waistNum / hNum).toFixed(2) : null;
     var chartPoints = records.slice().reverse().slice(-10);
 
     return (
@@ -2107,8 +2293,11 @@
                   '<div class="col-6"><label class="form-label fw-semibold mb-1" style="font-size:12px;">Height (cm) *</label><input type="number" id="body-height" step="0.5" min="50" max="250" required value="' + D.escapeHtml(draft.heightCm) + '" class="form-control hl-input tabular-nums"/></div>' +
                   '<div class="col-6"><label class="form-label fw-semibold mb-1" style="font-size:12px;">Weight (kg) *</label><input type="number" id="body-weight" step="0.1" min="20" max="350" required value="' + D.escapeHtml(draft.weightKg) + '" class="form-control hl-input tabular-nums"/></div>' +
                 '</div>' +
-                '<div class="hl-soft-box p-3 d-flex align-items-center justify-content-between">' +
-                  '<div><div class="fw-semibold" style="font-size:12px;">Estimated BMI Index</div><div class="text-muted-hl" style="font-size:11px;">General wellness reference only</div></div>' +
+                '<div class="hl-soft-box p-3 d-flex align-items-center justify-content-between gap-2">' +
+                  '<div>' +
+                    '<div class="fw-semibold" style="font-size:12px;">Estimated BMI: <strong id="body-bmi-cat" style="color:' + bmiInfo.tone + ';">' + D.escapeHtml(bmiInfo.label) + '</strong></div>' +
+                    '<div class="text-muted-hl" style="font-size:11px;">' + (whtRatio ? 'Waist-to-Height ratio: ' + whtRatio + ' (ideal < 0.50)' : 'General wellness reference only') + '</div>' +
+                  '</div>' +
                   '<div id="body-live-bmi" class="fw-extrabold tabular-nums" style="font-size:1.25rem;color:var(--hl-primary);">' + liveBmi + '</div>' +
                 '</div>' +
                 '<div class="row g-2">' +
@@ -2261,35 +2450,91 @@
     var reminders = state.reminders || [];
     var activeCount = reminders.filter(function (r) { return String(r.enabled) === 'true' || r.enabled === true; }).length;
     var perm = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+    var soundOn = state.notifSound !== false;
+    var s = state.summary || { mealsStatus: {}, waterMl: 0, waterGoalMl: 3000, sleepMin: 0 };
+    var meals = s.mealsStatus || {};
+
+    var smartRoutine = [
+      {
+        label: 'Water Intake',
+        schedule: 'Every 30 mins (06:00 – 22:30)',
+        done: (s.waterMl || 0) >= (s.waterGoalMl || 3000),
+        detail: Math.round(s.waterMl || 0) + ' / ' + Math.round(s.waterGoalMl || 3000) + ' ml',
+      },
+      {
+        label: 'Breakfast',
+        schedule: '08:00 – 10:00 AM (every 10m until logged)',
+        done: Boolean(meals.breakfast),
+        detail: meals.breakfast ? 'Logged today ✓' : 'Pending · Pings every 10m',
+      },
+      {
+        label: 'Lunch',
+        schedule: '12:30 – 02:00 PM (every 10m until logged)',
+        done: Boolean(meals.lunch),
+        detail: meals.lunch ? 'Logged today ✓' : 'Pending · Pings every 10m',
+      },
+      {
+        label: 'Dinner',
+        schedule: '07:00 – 09:00 PM (every 10m until logged)',
+        done: Boolean(meals.dinner),
+        detail: meals.dinner ? 'Logged today ✓' : 'Pending · Pings every 10m',
+      },
+      {
+        label: 'Bedtime Sleep',
+        schedule: 'Daily at 10:00 PM (22:00)',
+        done: (s.sleepMin || 0) > 0,
+        detail: (s.sleepMin || 0) > 0 ? 'Sleep logged ✓' : "It's time to sleep & keep good health!",
+      },
+    ];
 
     return (
       '<div class="d-flex flex-column gap-4">' +
         C.pageBanner({
           icon: D.iconSvg('bell', 24),
-          title: 'Wellness Reminders & Alerts',
-          subtitle: 'Schedule hydration pings, movement prompts, meal reminders, and bedtime alerts.',
+          title: 'Smart Wellness Reminders & Alerts',
+          subtitle: 'Every 30m water pings, every 10m meal windows (until logged), and 10:00 PM bedtime reminders.',
           metricLabel: 'Active Reminders',
           metricValue: activeCount + ' / ' + reminders.length,
         }) +
 
-        '<div class="hl-card d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-3">' +
-          '<div>' +
-            '<h2 class="fw-bold mb-0" style="font-size:1.2rem;">Configurable Wellness Reminders</h2>' +
-            '<p class="text-muted-hl mb-0 mt-1" style="font-size:12px;">Browser permission status: <strong class="text-capitalize">' + D.escapeHtml(perm) + '</strong></p>' +
+        '<div class="hl-card d-flex flex-column gap-3">' +
+          '<div class="d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-3">' +
+            '<div>' +
+              '<h2 class="fw-bold mb-0" style="font-size:1.2rem;">Alert Channels &amp; Sound</h2>' +
+              '<p class="text-muted-hl mb-0 mt-1" style="font-size:12px;">In-app alert banner + toast + soft chime work everywhere; browser permission: <strong class="text-capitalize">' + D.escapeHtml(perm) + '</strong></p>' +
+            '</div>' +
+            '<div class="d-flex flex-wrap gap-2">' +
+              (perm !== 'granted'
+                ? '<button type="button" data-action="req-notif-perm" class="hl-btn-gradient" style="min-height:40px;font-size:12px;">' + D.iconSvg('bellRing', 16) + '<span>Enable Browser Alerts</span></button>'
+                : '') +
+              '<button type="button" data-action="toggle-notif-sound" class="hl-btn-outline" style="min-height:40px;font-size:12px;">' + D.iconSvg(soundOn ? 'volume2' : 'volumeX', 16) + '<span>' + (soundOn ? 'Chime On' : 'Chime Muted') + '</span></button>' +
+              '<button type="button" data-action="test-notif" class="hl-btn-outline" style="min-height:40px;font-size:12px;">' + D.iconSvg('bell', 16) + '<span>Test Alert</span></button>' +
+            '</div>' +
           '</div>' +
-          '<div class="d-flex flex-wrap gap-2">' +
-            (perm !== 'granted'
-              ? '<button type="button" data-action="req-notif-perm" class="hl-btn-gradient" style="min-height:40px;font-size:12px;">' + D.iconSvg('bellRing', 16) + '<span>Enable Browser Alerts</span></button>'
-              : '') +
-            '<button type="button" data-action="test-notif" class="hl-btn-outline" style="min-height:40px;font-size:12px;">' + D.iconSvg('bell', 16) + '<span>Test Notification</span></button>' +
+
+          '<div class="row g-2 pt-2 hl-divider-top">' +
+            smartRoutine.map(function (item) {
+              return (
+                '<div class="col-12 col-sm-6 col-xl">' +
+                  '<div class="' + (item.done ? 'hl-soft-box' : 'hl-surface-box') + ' p-3 h-100" style="font-size:12px;">' +
+                    '<div class="d-flex align-items-center justify-content-between gap-1">' +
+                      '<span class="fw-bold">' + D.escapeHtml(item.label) + '</span>' +
+                      '<span style="color:' + (item.done ? '#059669' : 'var(--hl-accent)') + ';">' + D.iconSvg(item.done ? 'checkCircle' : 'bellRing', 14) + '</span>' +
+                    '</div>' +
+                    '<div class="text-muted-hl mt-1" style="font-size:11px;">' + D.escapeHtml(item.schedule) + '</div>' +
+                    '<div class="fw-semibold mt-2" style="color:' + (item.done ? '#059669' : 'var(--hl-primary)') + ';">' + D.escapeHtml(item.detail) + '</div>' +
+                  '</div>' +
+                '</div>'
+              );
+            }).join('') +
           '</div>' +
         '</div>' +
 
         '<div class="hl-card">' +
           '<h3 class="fw-bold mb-3" style="font-size:1rem;">Create Custom Reminder</h3>' +
           '<form id="create-reminder-form" class="row g-2">' +
-            '<div class="col-12 col-sm-6"><input type="text" id="notif-new-title" required placeholder="e.g., Evening herbal tea / Stretch break" class="form-control hl-input"/></div>' +
-            '<div class="col-12 col-sm-3"><select id="notif-new-freq" class="form-select hl-input"><option value="daily">Daily</option><option value="hourly">Hourly (7 AM – 10 PM)</option><option value="weekdays">Weekdays</option></select></div>' +
+            '<div class="col-12 col-sm-5"><input type="text" id="notif-new-title" required placeholder="e.g., Evening herbal tea / Stretch break" class="form-control hl-input"/></div>' +
+            '<div class="col-12 col-sm-4"><select id="notif-new-freq" class="form-select hl-input"><option value="daily">Daily</option><option value="every_30m">Every 30 mins (06:00–22:30)</option><option value="window_10m">Every 10 mins (2-hr window)</option><option value="hourly">Hourly (07:00–22:00)</option><option value="weekdays">Weekdays</option></select></div>' +
             '<div class="col-12 col-sm-3 d-flex gap-2">' +
               '<input type="time" id="notif-new-time" value="15:00" class="form-control hl-input tabular-nums"/>' +
               '<button type="submit" class="hl-btn-gradient px-3 flex-shrink-0">' + D.iconSvg('plus', 14) + '<span>Add</span></button>' +
@@ -2302,14 +2547,15 @@
           '<div class="hl-list-divide">' +
             reminders.map(function (r) {
               var isOn = String(r.enabled) === 'true' || r.enabled === true;
+              var cfg = D.getEffectiveReminderConfig(r);
               return (
                 '<div class="py-3 d-flex flex-wrap align-items-center justify-content-between gap-3">' +
-                  '<div>' +
-                    '<div class="fw-bold" style="font-size:0.875rem;">' + D.escapeHtml(r.title) + '</div>' +
-                    '<div class="text-muted-hl text-capitalize" style="font-size:12px;">Frequency: ' + D.escapeHtml(r.frequency) + '</div>' +
+                  '<div class="min-w-0">' +
+                    '<div class="fw-bold" style="font-size:0.875rem;">' + D.escapeHtml(r.reminder_key === 'bedtime' ? cfg.title : r.title) + '</div>' +
+                    '<div class="text-muted-hl" style="font-size:12px;">' + D.escapeHtml(cfg.scheduleLabel) + '</div>' +
                   '</div>' +
                   '<div class="d-flex flex-wrap align-items-center gap-2">' +
-                    '<input type="time" data-action="update-reminder-time" data-id="' + D.escapeHtml(r.id) + '" value="' + D.escapeHtml(r.time) + '" class="form-control hl-input hl-input-sm tabular-nums" style="width:116px;"/>' +
+                    '<input type="time" data-action="update-reminder-time" data-id="' + D.escapeHtml(r.id) + '" value="' + D.escapeHtml(cfg.targetTime || r.time) + '" class="form-control hl-input hl-input-sm tabular-nums" style="width:116px;"/>' +
                     '<button type="button" data-action="toggle-reminder" data-id="' + D.escapeHtml(r.id) + '" data-enabled="' + (isOn ? '1' : '0') + '" data-title="' + D.escapeHtml(r.title) + '" ' +
                     'class="' + (isOn ? 'hl-btn-gradient' : 'hl-btn-outline') + ' px-3 py-1" style="min-height:36px;font-size:12px;">' + (isOn ? 'Enabled' : 'Paused') + '</button>' +
                     '<button type="button" data-action="delete-record" data-sheet="Notifications" data-id="' + D.escapeHtml(r.id) + '" ' +
@@ -2332,6 +2578,7 @@
     var age = D.calculateAgeFromDob(p.dob);
     var avatar = p.profile_picture || D.getDefaultAvatar(p.gender, user.theme_preset);
     var passkeys = state.passkeys || [];
+    var cp = state.changePassDraft || { current: '', next: '', confirm: '' };
 
     var badges = [
       { title: 'First Step Logged', earned: (s.completionPct || 0) > 0, desc: 'Logged activity in your Healthy Life workbook' },
@@ -2356,14 +2603,14 @@
         C.pageBanner({
           icon: D.iconSvg('user', 24),
           title: user.full_name,
-          subtitle: 'Personal profile, daily wellness targets, biometric passkeys, and earned badges · ' + user.timezone,
+          subtitle: 'Personal profile, password security, fitness targets, biometric passkeys, and badges · ' + user.timezone,
           metricLabel: 'Today Score',
           metricValue: (s.completionPct || 0) + '%',
         }) +
 
         '<div class="row g-4">' +
-          '<div class="col-12 col-lg-7">' +
-            '<div class="hl-card h-100">' +
+          '<div class="col-12 col-lg-7 d-flex flex-column gap-4">' +
+            '<div class="hl-card">' +
               '<h2 class="fw-bold mb-3" style="font-size:1.2rem;">Personal Profile &amp; Fitness Targets</h2>' +
               '<form id="profile-save-form" class="d-flex flex-column gap-3">' +
                 '<div class="d-flex flex-wrap align-items-center gap-3">' +
@@ -2381,10 +2628,10 @@
                 '</div>' +
 
                 '<div class="row g-3">' +
-                  '<div class="col-12 col-sm-6"><label class="form-label fw-semibold mb-1" style="font-size:12px;">Full Name</label><input type="text" id="prof-name" required value="' + D.escapeHtml(p.full_name) + '" class="form-control hl-input"/></div>' +
+                  '<div class="col-12 col-sm-6"><label class="form-label fw-semibold mb-1" style="font-size:12px;">Full Name</label><input type="text" id="prof-name" required minlength="2" value="' + D.escapeHtml(p.full_name) + '" class="form-control hl-input"/></div>' +
                   '<div class="col-12 col-sm-6"><label class="form-label fw-semibold mb-1" style="font-size:12px;">Email (Read-only)</label><input type="email" disabled value="' + D.escapeHtml(user.email) + '" class="form-control hl-input"/></div>' +
                   '<div class="col-12 col-sm-6"><label class="form-label fw-semibold mb-1" style="font-size:12px;">Date of Birth <span id="prof-age-label" class="tabular-nums opacity-75">(' + age + ' yrs)</span></label><input type="date" id="prof-dob" required value="' + D.escapeHtml(p.dob) + '" class="form-control hl-input"/></div>' +
-                  '<div class="col-12 col-sm-6"><label class="form-label fw-semibold mb-1" style="font-size:12px;">Mobile Number</label><input type="tel" id="prof-mobile" required value="' + D.escapeHtml(p.mobile) + '" class="form-control hl-input"/></div>' +
+                  '<div class="col-12 col-sm-6"><label class="form-label fw-semibold mb-1" style="font-size:12px;">Mobile Number</label><input type="tel" id="prof-mobile" required minlength="10" value="' + D.escapeHtml(p.mobile) + '" class="form-control hl-input"/></div>' +
                   '<div class="col-12"><label class="form-label fw-semibold mb-1" style="font-size:12px;">Gender</label><div class="row g-2">' +
                     ['male', 'female', 'other'].map(function (g) {
                       var active = p.gender === g;
@@ -2410,22 +2657,58 @@
                 '<div><button type="submit" ' + (state.busy ? 'disabled' : '') + ' class="hl-btn-gradient">' + D.iconSvg('save', 16) + '<span>' + (state.busy ? 'Saving...' : 'Save Profile & Goals') + '</span></button></div>' +
               '</form>' +
             '</div>' +
+
+            '<div class="hl-card">' +
+              '<div class="d-flex align-items-center gap-2 mb-3"><span style="color:var(--hl-accent);">' + D.iconSvg('lock', 18) + '</span><h3 class="fw-bold mb-0" style="font-size:1rem;">Change Password</h3></div>' +
+              '<form id="change-password-form" class="d-flex flex-column gap-3">' +
+                '<div class="row g-2">' +
+                  '<div class="col-12 col-sm-4">' +
+                    '<label class="form-label fw-semibold mb-1" style="font-size:12px;">Current Password *</label>' +
+                    '<input type="' + (state.showChangePass ? 'text' : 'password') + '" id="cp-current" required value="' + D.escapeHtml(cp.current) + '" placeholder="Current" class="form-control hl-input hl-input-sm"/>' +
+                  '</div>' +
+                  '<div class="col-12 col-sm-4">' +
+                    '<label class="form-label fw-semibold mb-1" style="font-size:12px;">New Password *</label>' +
+                    '<input type="' + (state.showChangePass ? 'text' : 'password') + '" id="cp-new" required minlength="8" value="' + D.escapeHtml(cp.next) + '" placeholder="Min 8 strong" class="form-control hl-input hl-input-sm"/>' +
+                  '</div>' +
+                  '<div class="col-12 col-sm-4">' +
+                    '<label class="form-label fw-semibold mb-1" style="font-size:12px;">Confirm New *</label>' +
+                    '<input type="' + (state.showChangePass ? 'text' : 'password') + '" id="cp-confirm" required minlength="8" value="' + D.escapeHtml(cp.confirm) + '" placeholder="Re-enter new" class="form-control hl-input hl-input-sm"/>' +
+                  '</div>' +
+                '</div>' +
+                '<div id="change-pw-meter">' + renderPasswordStrengthBox(cp.next, cp.confirm, true) + '</div>' +
+                '<div class="d-flex flex-wrap align-items-center justify-content-between gap-2">' +
+                  '<button type="button" data-action="toggle-change-pass" class="hl-btn-outline py-1 px-3" style="min-height:36px;font-size:12px;background:transparent;">' +
+                    D.iconSvg(state.showChangePass ? 'eyeOff' : 'eye', 14) + '<span>' + (state.showChangePass ? 'Hide Passwords' : 'Show Passwords') + '</span>' +
+                  '</button>' +
+                  '<button type="submit" ' + (state.busy ? 'disabled' : '') + ' class="hl-btn-primary" style="min-height:38px;font-size:12px;">' +
+                    D.iconSvg('keyRound', 14) + '<span>Update Password</span>' +
+                  '</button>' +
+                '</div>' +
+              '</form>' +
+            '</div>' +
           '</div>' +
 
           '<div class="col-12 col-lg-5 d-flex flex-column gap-4">' +
             '<div class="hl-card d-flex flex-column gap-3">' +
               '<div class="d-flex flex-wrap align-items-center justify-content-between gap-2">' +
-                '<div class="d-flex align-items-center gap-2 min-w-0"><span style="color:var(--hl-accent);">' + D.iconSvg('fingerprint', 20) + '</span><h3 class="fw-bold mb-0" style="font-size:1rem;">Biometric Authentication</h3></div>' +
-                '<button type="button" data-action="register-passkey" class="hl-btn-primary py-1 px-3 flex-shrink-0" style="min-height:36px;font-size:12px;">+ Register Passkey</button>' +
+                '<div class="d-flex align-items-center gap-2 min-w-0"><span style="color:var(--hl-accent);">' + D.iconSvg('fingerprint', 20) + '</span><h3 class="fw-bold mb-0" style="font-size:1rem;">Biometric &amp; Passkey Login</h3></div>' +
               '</div>' +
-              '<p class="text-muted-hl mb-0" style="font-size:12px;">Use Face ID, Touch ID, or device biometrics via WebAuthn. Passkey credentials stay securely on our auth store and are never written to Excel or Google Sheets.</p>' +
+              '<p class="text-muted-hl mb-0" style="font-size:12px;">Register Hardware Biometrics (Face ID / Touch ID on direct HTTPS) or a 4–6 digit Quick-Unlock PIN Passkey (works everywhere, including inside preview iframes).</p>' +
+              '<div class="d-flex flex-wrap gap-2">' +
+                '<button type="button" data-action="register-passkey" class="hl-btn-primary py-1 px-3 flex-grow-1" style="min-height:38px;font-size:12px;">' + D.iconSvg('fingerprint', 14) + '<span>+ Hardware Passkey</span></button>' +
+                '<button type="button" data-action="open-biometric-pin-setup" class="hl-btn-gradient py-1 px-3 flex-grow-1" style="min-height:38px;font-size:12px;">' + D.iconSvg('lock', 14) + '<span>+ Quick-Unlock PIN</span></button>' +
+              '</div>' +
               (passkeys.length === 0
-                ? '<div class="hl-surface-box p-3 text-muted-hl" style="font-size:12px;">No passkeys registered yet. Register one above for passwordless biometric login.</div>'
+                ? '<div class="hl-surface-box p-3 text-muted-hl" style="font-size:12px;">No passkeys registered yet. Add a Quick-Unlock PIN or Hardware Passkey above for passwordless sign-in.</div>'
                 : '<div class="hl-list-divide">' +
                     passkeys.map(function (pk) {
+                      var kindLabel = pk.kind === 'pin' ? 'Device PIN Passkey' : 'WebAuthn Biometric';
                       return (
                         '<div class="py-2 d-flex align-items-center justify-content-between gap-2" style="font-size:12px;">' +
-                          '<div class="min-w-0"><div class="fw-bold text-truncate">' + D.escapeHtml(pk.deviceName) + '</div><div class="text-muted-hl">Added ' + D.escapeHtml(String(pk.createdAt).slice(0, 10)) + '</div></div>' +
+                          '<div class="min-w-0">' +
+                            '<div class="fw-bold text-truncate">' + D.escapeHtml(pk.deviceName) + '</div>' +
+                            '<div class="text-muted-hl">' + D.escapeHtml(kindLabel) + ' · Added ' + D.escapeHtml(String(pk.createdAt).slice(0, 10)) + '</div>' +
+                          '</div>' +
                           '<button type="button" data-action="delete-passkey" data-id="' + D.escapeHtml(pk.id) + '" aria-label="Remove passkey" class="hl-trash-btn flex-shrink-0">' + D.iconSvg('trash', 16) + '</button>' +
                         '</div>'
                       );
@@ -2642,6 +2925,9 @@
     renderShellLayout: renderShellLayout,
     renderWelcomeModal: renderWelcomeModal,
     renderAndroidModal: renderAndroidModal,
+    renderBiometricModal: renderBiometricModal,
+    renderReminderAlertBanner: renderReminderAlertBanner,
+    renderPasswordStrengthBox: renderPasswordStrengthBox,
     renderPage: renderPage,
     renderActivitiesListHtml: renderActivitiesListHtml,
     renderNutritionCatalogListHtml: renderNutritionCatalogListHtml,

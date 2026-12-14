@@ -84,6 +84,7 @@
     var overallPct = Number(opts.overallPct || 0);
     var size = opts.size || 148;
     var inverted = Boolean(opts.inverted);
+    var isBlue = opts.theme === 'theme_a';
 
     var gw = nextId('hl_crw_');
     var gm = nextId('hl_crm_');
@@ -116,16 +117,16 @@
         '<svg width="' + size + '" height="' + size + '" style="transform:rotate(-90deg);">' +
           '<defs>' +
             '<linearGradient id="' + gw + '" x1="0%" y1="0%" x2="100%" y2="100%">' +
-              '<stop offset="0%" stop-color="' + (inverted ? '#fbcfe8' : 'var(--hl-accent)') + '"/>' +
-              '<stop offset="100%" stop-color="' + (inverted ? '#f9a8d4' : 'var(--hl-secondary)') + '"/>' +
+              '<stop offset="0%" stop-color="' + (inverted ? (isBlue ? '#7dd3fc' : '#fbcfe8') : 'var(--hl-accent)') + '"/>' +
+              '<stop offset="100%" stop-color="' + (inverted ? (isBlue ? '#38bdf8' : '#f9a8d4') : 'var(--hl-secondary)') + '"/>' +
             '</linearGradient>' +
             '<linearGradient id="' + gm + '" x1="0%" y1="0%" x2="100%" y2="100%">' +
               '<stop offset="0%" stop-color="' + (inverted ? '#ffffff' : 'var(--hl-primary)') + '"/>' +
-              '<stop offset="100%" stop-color="' + (inverted ? '#fce7f3' : 'var(--hl-accent)') + '"/>' +
+              '<stop offset="100%" stop-color="' + (inverted ? (isBlue ? '#e0f2fe' : '#fce7f3') : 'var(--hl-accent)') + '"/>' +
             '</linearGradient>' +
             '<linearGradient id="' + gh + '" x1="0%" y1="0%" x2="100%" y2="100%">' +
-              '<stop offset="0%" stop-color="' + (inverted ? '#86efac' : 'var(--hl-secondary)') + '"/>' +
-              '<stop offset="100%" stop-color="' + (inverted ? '#fde68a' : '#10b981') + '"/>' +
+              '<stop offset="0%" stop-color="' + (inverted ? (isBlue ? '#5eead4' : '#86efac') : 'var(--hl-secondary)') + '"/>' +
+              '<stop offset="100%" stop-color="' + (inverted ? (isBlue ? '#99f6e4' : '#fde68a') : '#10b981') + '"/>' +
             '</linearGradient>' +
           '</defs>' +
           ringsSvg +

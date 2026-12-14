@@ -18,11 +18,26 @@ export interface SessionPayload {
 }
 
 export interface StoredPasskey {
-  id: string; // base64url credentialId
+  id: string; // base64url credentialId or pin_<id>
   userId: string;
   email: string;
   deviceName: string;
+  kind?: 'webauthn' | 'pin';
+  pinHash?: string;
   createdAt: string;
+}
+
+export type PublicPasskey = Omit<StoredPasskey, 'pinHash'>;
+
+function toPublicPasskey(p: StoredPasskey): PublicPasskey {
+  return {
+    id: p.id,
+    userId: p.userId,
+    email: p.email,
+    deviceName: p.deviceName,
+    kind: p.kind || 'webauthn',
+    createdAt: p.createdAt,
+  };
 }
 
 interface ResetEntry {
@@ -131,8 +146,8 @@ function savePasskeys(list: StoredPasskey[]) {
   fs.writeFileSync(PASSKEYS_PATH, JSON.stringify(list, null, 2));
 }
 
-export function getUserPasskeys(userId: string): StoredPasskey[] {
-  return loadPasskeys().filter((p) => p.userId === userId);
+export function getUserPasskeys(userId: string): PublicPasskey[] {
+  return loadPasskeys().filter((p) => p.userId === userId).map(toPublicPasskey);
 }
 
 export function getPasskeysByEmail(email: string): StoredPasskey[] {
@@ -140,8 +155,24 @@ export function getPasskeysByEmail(email: string): StoredPasskey[] {
   return loadPasskeys().filter((p) => p.email.toLowerCase() === normalized);
 }
 
+export function getPasskeysByCredentialIds(ids: string[]): StoredPasskey[] {
+  const set = new Set(ids.map((id) => String(id)));
+  return loadPasskeys().filter((p) => (p.kind || 'webauthn') === 'webauthn' && set.has(p.id));
+}
+
 export function findPasskeyById(credentialId: string): StoredPasskey | undefined {
   return loadPasskeys().find((p) => p.id === credentialId);
+}
+
+export function verifyBiometricPinForEmail(email: string, pin: string): StoredPasskey | undefined {
+  const normalized = email.trim().toLowerCase();
+  return loadPasskeys().find(
+    (p) =>
+      p.email.toLowerCase() === normalized &&
+      p.kind === 'pin' &&
+      Boolean(p.pinHash) &&
+      verifyPassword(pin, p.pinHash!)
+  );
 }
 
 export function saveUserPasskey(passkey: StoredPasskey) {

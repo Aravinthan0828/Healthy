@@ -47,6 +47,9 @@
     previewTheme: 'theme_b',
     previewDark: false,
     showLoginPass: false,
+    showRegPass: false,
+    showResetPass: false,
+    showChangePass: false,
     forgotCodeIssued: '',
     loginDraft: { email: '', password: '', remember: true },
     regDraft: {
@@ -60,12 +63,18 @@
       profile_picture: '',
     },
     forgotDraft: { email: '', code: '', newPassword: '' },
+    changePassDraft: { current: '', next: '', confirm: '' },
 
     activePage: 'dashboard',
     selectedDate: D.formatDateInTz(new Date(), 'Asia/Kolkata'),
     drawerOpen: false,
     showWelcomeModal: false,
     showAndroidModal: false,
+    biometricModal: null,
+    activeReminderAlert: null,
+    notifSound: (function () {
+      try { return localStorage.getItem('hl_notif_sound') !== '0'; } catch (e) { return true; }
+    })(),
     androidTargetUrl: defaultAppUrl(),
 
     summary: null,
@@ -158,7 +167,6 @@
   };
 
   var toastSeq = 0;
-  var lastNotifMinute = '';
   var reminderTimer = null;
 
   // ── TOASTS & ACCESSIBLE CONFIRMATION MODAL ─────────────────────────────────
@@ -391,7 +399,9 @@
 
   function renderModals() {
     var html = '';
-    if (state.showAndroidModal) {
+    if (state.biometricModal) {
+      html += P.renderBiometricModal(state.biometricModal.mode, state.biometricModal);
+    } else if (state.showAndroidModal) {
       html += P.renderAndroidModal(state.androidTargetUrl || defaultAppUrl(), state.pwa);
     } else if (state.showWelcomeModal && state.user) {
       html += P.renderWelcomeModal(state.user);
@@ -439,13 +449,31 @@
     }
   }
 
-  // ── DATA LOADING ───────────────────────────────────────────────────────────
-  function checkDailyWelcome(user) {
+  // ── WELCOME MODAL ONCE PER LOGIN SESSION ───────────────────────────────────
+  function markWelcomePendingOnLogin(user) {
     if (!user) return;
-    var tz = user.timezone || 'Asia/Kolkata';
-    var today = D.formatDateInTz(new Date(), tz);
-    var key = 'hl_welcome_seen_' + user.user_id + '_' + today;
-    state.showWelcomeModal = !localStorage.getItem(key);
+    try { sessionStorage.removeItem('hl_welcome_ack_' + user.user_id); } catch (e) {}
+    state.showWelcomeModal = true;
+  }
+
+  function syncWelcomeFromSession(user) {
+    if (!user) {
+      state.showWelcomeModal = false;
+      return;
+    }
+    try {
+      state.showWelcomeModal = !sessionStorage.getItem('hl_welcome_ack_' + user.user_id);
+    } catch (e) {
+      state.showWelcomeModal = true;
+    }
+  }
+
+  function acknowledgeWelcomeModal() {
+    if (state.user) {
+      try { sessionStorage.setItem('hl_welcome_ack_' + state.user.user_id, '1'); } catch (e) {}
+    }
+    state.showWelcomeModal = false;
+    renderModals();
   }
 
   function refreshAllData() {
@@ -486,6 +514,7 @@
         }
       }
       rebuildActivitiesList();
+      autoClearCompletedAlert();
     });
   }
 
@@ -498,7 +527,7 @@
         state.selectedDate = D.formatDateInTz(new Date(), state.user.timezone || 'Asia/Kolkata');
         state.waterDraft.time = D.getCurrentHhmm(state.user.timezone || 'Asia/Kolkata');
         syncProfileDraftFromUser();
-        checkDailyWelcome(state.user);
+        syncWelcomeFromSession(state.user);
         return refreshAllData();
       })
       .catch(function () {
@@ -511,38 +540,194 @@
       });
   }
 
+  // ── SMART WELLNESS REMINDER SCHEDULER ──────────────────────────────────────
+  function minToHhmm(totalMin) {
+    var m = Math.max(0, Math.min(23 * 60 + 59, Number(totalMin) || 0));
+    var h = Math.floor(m / 60);
+    var rem = m % 60;
+    return (h < 10 ? '0' : '') + h + ':' + (rem < 10 ? '0' : '') + rem;
+  }
+
+  function playReminderChime() {
+    if (state.notifSound === false) return;
+    try {
+      var Ctx = global.AudioContext || global.webkitAudioContext;
+      if (!Ctx) return;
+      var ctx = new Ctx();
+      var now = ctx.currentTime;
+      [659.25, 830.61].forEach(function (freq, idx) {
+        var osc = ctx.createOscillator();
+        var gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+        gain.gain.setValueAtTime(0.001, now + idx * 0.14);
+        gain.gain.exponentialRampToValueAtTime(0.11, now + idx * 0.14 + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.28);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + idx * 0.14);
+        osc.stop(now + idx * 0.14 + 0.3);
+      });
+    } catch (e) {}
+  }
+
+  function getTodayCompletionSnapshot(today) {
+    var waterGoalMl = Math.round(Number((state.user && state.user.goals && state.user.goals.waterLitres) || 3) * 1000);
+    if (state.summary && state.selectedDate === today) {
+      var ms = state.summary.mealsStatus || {};
+      return {
+        waterMl: Number(state.summary.waterMl || 0),
+        waterGoalMl: Number(state.summary.waterGoalMl || waterGoalMl),
+        meals: {
+          Breakfast: Boolean(ms.breakfast),
+          Lunch: Boolean(ms.lunch),
+          Dinner: Boolean(ms.dinner),
+        },
+        sleepMin: Number(state.summary.sleepMin || 0),
+      };
+    }
+    var waterMl = (state.waterRecords || []).reduce(function (sum, r) {
+      return r.date === today ? sum + Number(r.amount_ml || 0) : sum;
+    }, 0);
+    var meals = { Breakfast: false, Lunch: false, Dinner: false };
+    (state.foodRecords || []).forEach(function (r) {
+      if (r.date === today && meals.hasOwnProperty(r.meal_type)) {
+        meals[r.meal_type] = true;
+      }
+    });
+    var sleepMin = (state.sleepRecords || []).reduce(function (sum, r) {
+      return r.date === today ? sum + Number(r.duration_min || 0) : sum;
+    }, 0);
+    return { waterMl: waterMl, waterGoalMl: waterGoalMl, meals: meals, sleepMin: sleepMin };
+  }
+
+  function autoClearCompletedAlert() {
+    if (!state.activeReminderAlert || !state.user) return;
+    var tz = state.user.timezone || 'Asia/Kolkata';
+    var today = D.formatDateInTz(new Date(), tz);
+    var snap = getTodayCompletionSnapshot(today);
+    var a = state.activeReminderAlert;
+    var done = false;
+    if (a.reminderKey === 'water' && snap.waterMl >= snap.waterGoalMl) done = true;
+    if (a.mealType && snap.meals[a.mealType]) done = true;
+    if (a.reminderKey === 'bedtime' && snap.sleepMin > 0) done = true;
+    if (done) {
+      state.activeReminderAlert = null;
+      $('#hl-reminder-banner-root').html('');
+    }
+  }
+
+  function deliverReminder(cfg, hhmm, isPrimary) {
+    if (isPrimary) {
+      state.activeReminderAlert = {
+        reminderKey: cfg.reminder_key,
+        title: cfg.title,
+        timeLabel: hhmm,
+        scheduleLabel: cfg.scheduleLabel,
+        actionType: cfg.actionType,
+        mealType: cfg.mealType || '',
+      };
+      $('#hl-reminder-banner-root').html(P.renderReminderAlertBanner(state.activeReminderAlert));
+      playReminderChime();
+    }
+    notify(cfg.title, 'info');
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      var opts = {
+        body: cfg.title + ' (' + cfg.scheduleLabel + ')',
+        icon: './assets/icons/pwa-192x192.png',
+        tag: 'hl_' + (cfg.reminder_key || 'reminder'),
+        renotify: true,
+      };
+      if (navigator.serviceWorker && navigator.serviceWorker.ready) {
+        navigator.serviceWorker.ready.then(function (reg) {
+          if (reg && reg.showNotification) {
+            return reg.showNotification('Healthy Life Reminder', opts);
+          }
+          new Notification('Healthy Life Reminder', opts);
+        }).catch(function () {
+          try { new Notification('Healthy Life Reminder', opts); } catch (e) {}
+        });
+      } else {
+        try { new Notification('Healthy Life Reminder', opts); } catch (e) {}
+      }
+    }
+  }
+
+  function checkDueReminders(allowCatchup) {
+    if (!state.user) return;
+    if (state.user.privacy && state.user.privacy.allowLocalReminders === false) return;
+    var tz = state.user.timezone || 'Asia/Kolkata';
+    var now = new Date();
+    var today = D.formatDateInTz(now, tz);
+    var hhmm = D.getCurrentHhmm(tz);
+    var nowMin = D.hhmmToMin(hhmm);
+    if (nowMin < 0) return;
+
+    var firedKey = 'hl_notif_fired_' + state.user.user_id + '_' + today;
+    var firedMap = {};
+    try { firedMap = JSON.parse(localStorage.getItem(firedKey) || '{}') || {}; } catch (e) { firedMap = {}; }
+
+    var snap = getTodayCompletionSnapshot(today);
+    var dayNum = now.getDay();
+    var isWeekday = dayNum >= 1 && dayNum <= 5;
+    var dueList = [];
+
+    (state.reminders || []).forEach(function (r) {
+      var enabled = String(r.enabled) === 'true' || r.enabled === true;
+      if (!enabled) return;
+      var cfg = D.getEffectiveReminderConfig(r);
+
+      // Completion suppression
+      if (cfg.reminder_key === 'water' && snap.waterMl >= snap.waterGoalMl) return;
+      if (cfg.mealType && snap.meals[cfg.mealType]) return;
+      if (cfg.reminder_key === 'bedtime' && snap.sleepMin > 0) return;
+
+      var slotHhmm = '';
+      var hit = false;
+
+      if (cfg.mode === 'every_30m' || cfg.mode === 'window_10m' || cfg.mode === 'hourly') {
+        if (nowMin >= cfg.startMin && nowMin <= cfg.endMin) {
+          var step = cfg.intervalMin || 30;
+          var offset = nowMin - cfg.startMin;
+          var slotOffset = Math.floor(offset / step) * step;
+          var slotMin = cfg.startMin + slotOffset;
+          slotHhmm = minToHhmm(slotMin);
+          if (offset % step === 0) hit = true;
+          else if (allowCatchup && (nowMin - slotMin) < step) hit = true;
+        }
+      } else if (cfg.mode === 'daily' || cfg.mode === 'weekdays') {
+        if (cfg.mode === 'weekdays' && !isWeekday) return;
+        var targetMin = D.hhmmToMin(cfg.targetTime);
+        if (targetMin >= 0) {
+          slotHhmm = cfg.targetTime;
+          if (nowMin === targetMin) hit = true;
+          else if (allowCatchup && nowMin > targetMin && (nowMin - targetMin) <= 10) hit = true;
+        }
+      }
+
+      if (hit && slotHhmm) {
+        var dedupId = String(r.id || cfg.reminder_key || cfg.title) + '@' + slotHhmm;
+        if (!firedMap[dedupId]) {
+          firedMap[dedupId] = true;
+          dueList.push({ cfg: cfg, slotHhmm: slotHhmm });
+        }
+      }
+    });
+
+    if (dueList.length > 0) {
+      try { localStorage.setItem(firedKey, JSON.stringify(firedMap)); } catch (e) {}
+      dueList.forEach(function (item, idx) {
+        deliverReminder(item.cfg, item.slotHhmm, idx === dueList.length - 1);
+      });
+    }
+  }
+
   function startReminderLoop() {
     if (reminderTimer) clearInterval(reminderTimer);
+    checkDueReminders(true);
     reminderTimer = setInterval(function () {
-      if (!state.user) return;
-      if (state.user.privacy && state.user.privacy.allowLocalReminders === false) return;
-      var hhmm = D.getCurrentHhmm(state.user.timezone || 'Asia/Kolkata');
-      if (hhmm === lastNotifMinute) return;
-      lastNotifMinute = hhmm;
-
-      var dayNum = new Date().getDay();
-      var isWeekday = dayNum >= 1 && dayNum <= 5;
-      var mm = hhmm.slice(3, 5);
-      var hr = Number(hhmm.slice(0, 2));
-
-      (state.reminders || []).forEach(function (r) {
-        var enabled = String(r.enabled) === 'true' || r.enabled === true;
-        if (!enabled) return;
-        var hit = false;
-        if (r.frequency === 'hourly' && mm === '00' && hr >= 7 && hr <= 22) hit = true;
-        else if (r.frequency === 'weekdays' && isWeekday && r.time === hhmm) hit = true;
-        else if (r.frequency === 'daily' && r.time === hhmm) hit = true;
-
-        if (hit) {
-          notify('Reminder: ' + r.title, 'info');
-          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-            try {
-              new Notification('Healthy Life Reminder', { body: r.title, icon: './assets/icons/pwa-192x192.png' });
-            } catch (e) {}
-          }
-        }
-      });
-    }, 30000);
+      checkDueReminders(false);
+    }, 15000);
   }
 
   // ── REPORTS EXPORT HELPERS ─────────────────────────────────────────────────
@@ -597,9 +782,10 @@
       return;
     }
     var doc = new global.jspdf.jsPDF({ unit: 'pt', format: 'a4' });
+    var hdrRgb = state.user && state.user.theme_preset === 'theme_a' ? [15, 41, 66] : [190, 24, 93];
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(18);
-    doc.setTextColor(15, 41, 66);
+    doc.setTextColor(hdrRgb[0], hdrRgb[1], hdrRgb[2]);
     doc.text('Healthy Life — Wellness Report', 48, 56);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(11);
@@ -690,12 +876,31 @@
     });
     $(document).on('input change', '#reg-mobile', function () { state.regDraft.mobile = $(this).val(); });
     $(document).on('input change', '#reg-email', function () { state.regDraft.email = $(this).val(); });
-    $(document).on('input change', '#reg-password', function () { state.regDraft.password = $(this).val(); });
-    $(document).on('input change', '#reg-confirm', function () { state.regDraft.confirm_password = $(this).val(); });
+    $(document).on('input change', '#reg-password', function () {
+      state.regDraft.password = $(this).val();
+      $('#reg-pw-meter').html(P.renderPasswordStrengthBox(state.regDraft.password, state.regDraft.confirm_password, true));
+    });
+    $(document).on('input change', '#reg-confirm', function () {
+      state.regDraft.confirm_password = $(this).val();
+      $('#reg-pw-meter').html(P.renderPasswordStrengthBox(state.regDraft.password, state.regDraft.confirm_password, true));
+    });
 
     $(document).on('input change', '#forgot-email', function () { state.forgotDraft.email = $(this).val(); });
     $(document).on('input change', '#reset-code', function () { state.forgotDraft.code = $(this).val(); });
-    $(document).on('input change', '#reset-new-pass', function () { state.forgotDraft.newPassword = $(this).val(); });
+    $(document).on('input change', '#reset-new-pass', function () {
+      state.forgotDraft.newPassword = $(this).val();
+      $('#reset-pw-meter').html(P.renderPasswordStrengthBox(state.forgotDraft.newPassword, '', false));
+    });
+
+    $(document).on('input change', '#cp-current', function () { state.changePassDraft.current = $(this).val(); });
+    $(document).on('input change', '#cp-new', function () {
+      state.changePassDraft.next = $(this).val();
+      $('#change-pw-meter').html(P.renderPasswordStrengthBox(state.changePassDraft.next, state.changePassDraft.confirm, true));
+    });
+    $(document).on('input change', '#cp-confirm', function () {
+      state.changePassDraft.confirm = $(this).val();
+      $('#change-pw-meter').html(P.renderPasswordStrengthBox(state.changePassDraft.next, state.changePassDraft.confirm, true));
+    });
 
     $(document).on('change', '#reg-photo-input', function () {
       var file = this.files && this.files[0];
@@ -720,9 +925,9 @@
           state.selectedDate = D.formatDateInTz(new Date(), state.user.timezone || 'Asia/Kolkata');
           state.waterDraft.time = D.getCurrentHhmm(state.user.timezone || 'Asia/Kolkata');
           syncProfileDraftFromUser();
-          checkDailyWelcome(state.user);
+          markWelcomePendingOnLogin(state.user);
           notify('Welcome back, ' + state.user.full_name.split(' ')[0] + '!', 'success');
-          return refreshAllData();
+          return refreshAllData().then(function () { checkDueReminders(true); });
         })
         .catch(function (err) {
           notify(err.message || 'Sign in failed.', 'error');
@@ -735,6 +940,20 @@
 
     $(document).on('submit', '#hl-register-form', function (e) {
       e.preventDefault();
+      var dobDate = new Date(state.regDraft.dob);
+      if (!state.regDraft.dob || isNaN(dobDate.getTime()) || dobDate.getTime() > Date.now()) {
+        notify('Please enter a valid date of birth in the past.', 'error');
+        return;
+      }
+      if (String(state.regDraft.mobile || '').replace(/\D/g, '').length < 10) {
+        notify('Please enter a valid mobile number (at least 10 digits).', 'error');
+        return;
+      }
+      var pwCheck = D.validatePassword(state.regDraft.password);
+      if (!pwCheck.valid) {
+        notify(pwCheck.error, 'error');
+        return;
+      }
       if (state.regDraft.password !== state.regDraft.confirm_password) {
         notify('Password and Confirm Password do not match.', 'error');
         return;
@@ -750,9 +969,9 @@
           state.selectedDate = D.formatDateInTz(new Date(), state.user.timezone || 'Asia/Kolkata');
           state.waterDraft.time = D.getCurrentHhmm(state.user.timezone || 'Asia/Kolkata');
           syncProfileDraftFromUser();
-          checkDailyWelcome(state.user);
+          markWelcomePendingOnLogin(state.user);
           notify('Account created! Welcome to Healthy Life.', 'success');
-          return refreshAllData();
+          return refreshAllData().then(function () { checkDueReminders(true); });
         })
         .catch(function (err) {
           notify(err.message || 'Could not create account.', 'error');
@@ -783,6 +1002,11 @@
 
     $(document).on('submit', '#hl-forgot-reset-form', function (e) {
       e.preventDefault();
+      var pwCheck = D.validatePassword(state.forgotDraft.newPassword);
+      if (!pwCheck.valid) {
+        notify(pwCheck.error, 'error');
+        return;
+      }
       state.busy = true;
       renderApp();
       S.resetPassword(state.forgotDraft.email, state.forgotDraft.code, state.forgotDraft.newPassword)
@@ -798,6 +1022,84 @@
         .finally(function () {
           state.busy = false;
           renderApp();
+        });
+    });
+
+    $(document).on('submit', '#hl-biometric-pin-form', function (e) {
+      e.preventDefault();
+      var mode = $(this).attr('data-mode');
+      var pin = String($('#bio-pin-code').val() || '').trim();
+      if (!/^\d{4,6}$/.test(pin)) {
+        notify('Please enter a valid 4 to 6 digit numeric PIN.', 'error');
+        return;
+      }
+      if (mode === 'setup') {
+        var label = String($('#bio-pin-label').val() || '').trim() || 'Device Quick-Unlock PIN';
+        S.registerBiometricPin(state.user, pin, label)
+          .then(function (res) {
+            state.passkeys = res.passkeys || [];
+            state.biometricModal = null;
+            notify('Device Biometric PIN Passkey saved!', 'success');
+            renderApp();
+          })
+          .catch(function (err) {
+            notify(err.message || 'Could not save Biometric PIN.', 'error');
+          });
+      } else {
+        var bioEmail = String($('#bio-pin-email').val() || '').trim();
+        S.loginWithBiometricPin(bioEmail, pin)
+          .then(function (res) {
+            state.user = res.user;
+            state.passkeys = res.passkeys || [];
+            state.biometricModal = null;
+            state.selectedDate = D.formatDateInTz(new Date(), state.user.timezone || 'Asia/Kolkata');
+            state.waterDraft.time = D.getCurrentHhmm(state.user.timezone || 'Asia/Kolkata');
+            syncProfileDraftFromUser();
+            markWelcomePendingOnLogin(state.user);
+            notify('Signed in with Biometric PIN Passkey!', 'success');
+            return refreshAllData().then(function () { checkDueReminders(true); });
+          })
+          .then(renderApp)
+          .catch(function (err) {
+            notify(err.message || 'Biometric PIN unlock failed.', 'error');
+          });
+      }
+    });
+
+    $(document).on('submit', '#change-password-form', function (e) {
+      e.preventDefault();
+      var cp = state.changePassDraft;
+      if (!cp.current) {
+        notify('Please enter your current password.', 'error');
+        return;
+      }
+      var pwCheck = D.validatePassword(cp.next);
+      if (!pwCheck.valid) {
+        notify(pwCheck.error, 'error');
+        return;
+      }
+      if (cp.next !== cp.confirm) {
+        notify('New password and confirmation do not match.', 'error');
+        return;
+      }
+      if (cp.next === cp.current) {
+        notify('New password must be different from your current password.', 'error');
+        return;
+      }
+      state.busy = true;
+      renderPageOnly();
+      S.changePassword(cp.current, cp.next, cp.confirm)
+        .then(function () {
+          state.changePassDraft = { current: '', next: '', confirm: '' };
+          state.showChangePass = false;
+          notify('Password changed securely!', 'success');
+        })
+        .catch(function (err) {
+          notify(err.message || 'Password change failed.', 'error');
+        })
+        .finally(function () {
+          state.busy = false;
+          renderPageOnly();
         });
     });
 
@@ -829,6 +1131,30 @@
       if (e.target === this) {
         state.showAndroidModal = false;
         renderModals();
+      }
+    });
+    $(document).on('click', '#hl-biometric-backdrop', function (e) {
+      if (e.target === this) {
+        state.biometricModal = null;
+        renderModals();
+      }
+    });
+    $(document).on('click', '#hl-welcome-backdrop', function (e) {
+      if (e.target === this) {
+        acknowledgeWelcomeModal();
+      }
+    });
+    $(document).on('keydown', function (e) {
+      if (e.key === 'Escape') {
+        if (state.biometricModal) {
+          state.biometricModal = null;
+          renderModals();
+        } else if (state.showAndroidModal) {
+          state.showAndroidModal = false;
+          renderModals();
+        } else if (state.showWelcomeModal) {
+          acknowledgeWelcomeModal();
+        }
       }
     });
 
@@ -1123,7 +1449,9 @@
       var h = Number(state.bodyDraft.heightCm) || 170;
       var w = Number(state.bodyDraft.weightKg) || 68;
       var bmi = Math.round((w / ((h / 100) * (h / 100))) * 10) / 10;
+      var cat = D.evaluateBmiCategory(bmi);
       $('#body-live-bmi').text(bmi);
+      $('#body-bmi-cat').text(cat.label).css('color', cat.tone);
     });
     $(document).on('input', '#body-waist', function () { state.bodyDraft.waistCm = $(this).val(); });
     $(document).on('input', '#body-chest', function () { state.bodyDraft.chestCm = $(this).val(); });
@@ -1217,6 +1545,15 @@
 
     $(document).on('submit', '#profile-save-form', function (e) {
       e.preventDefault();
+      var dobDate = new Date(state.profileDraft.dob);
+      if (!state.profileDraft.dob || isNaN(dobDate.getTime()) || dobDate.getTime() > Date.now()) {
+        notify('Please enter a valid date of birth in the past.', 'error');
+        return;
+      }
+      if (String(state.profileDraft.mobile || '').replace(/\D/g, '').length < 10) {
+        notify('Please enter a valid mobile number (at least 10 digits).', 'error');
+        return;
+      }
       state.busy = true;
       renderApp();
       S.updateProfile({
@@ -1312,6 +1649,21 @@
           renderApp();
           break;
 
+        case 'toggle-reg-pass':
+          state.showRegPass = !state.showRegPass;
+          renderApp();
+          break;
+
+        case 'toggle-reset-pass':
+          state.showResetPass = !state.showResetPass;
+          renderApp();
+          break;
+
+        case 'toggle-change-pass':
+          state.showChangePass = !state.showChangePass;
+          renderPageOnly();
+          break;
+
         case 'reg-gender':
           state.regDraft.gender = $btn.attr('data-gender') || 'male';
           state.previewTheme = D.getSuggestedThemeForGender(state.regDraft.gender);
@@ -1336,13 +1688,25 @@
               state.user = res.user;
               state.passkeys = res.passkeys || [];
               state.selectedDate = D.formatDateInTz(new Date(), state.user.timezone || 'Asia/Kolkata');
+              state.waterDraft.time = D.getCurrentHhmm(state.user.timezone || 'Asia/Kolkata');
               syncProfileDraftFromUser();
-              checkDailyWelcome(state.user);
+              markWelcomePendingOnLogin(state.user);
               notify('Signed in with biometric passkey!', 'success');
-              return refreshAllData();
+              return refreshAllData().then(function () { checkDueReminders(true); });
             })
             .catch(function (err) {
-              notify(err.message || 'Passkey sign-in failed.', 'error');
+              if (err && err.code === 'BIOMETRIC_PIN_FALLBACK') {
+                var knownPins = S.getKnownPasskeys().filter(function (k) { return k.kind === 'pin'; });
+                state.biometricModal = {
+                  mode: 'login',
+                  email: state.loginDraft.email || (knownPins[0] ? knownPins[0].email : ''),
+                  knownPinUsers: knownPins,
+                  note: err.message,
+                };
+                renderModals();
+              } else {
+                notify((err && err.message) || 'Passkey sign-in failed.', 'error');
+              }
             })
             .finally(function () {
               state.busy = false;
@@ -1350,9 +1714,23 @@
             });
           break;
 
+        case 'pick-bio-email':
+          var pickedEmail = $btn.attr('data-email') || '';
+          $('#bio-pin-email').val(pickedEmail);
+          $('#bio-pin-code').focus();
+          break;
+
+        case 'close-biometric-modal':
+          state.biometricModal = null;
+          renderModals();
+          break;
+
         case 'nav-page':
           state.activePage = $btn.attr('data-page') || 'dashboard';
           state.drawerOpen = false;
+          if ($btn.attr('data-dismiss-alert') === '1') {
+            state.activeReminderAlert = null;
+          }
           renderApp();
           global.scrollTo({ top: 0, behavior: 'smooth' });
           break;
@@ -1411,9 +1789,15 @@
           break;
 
         case 'logout':
+          var outUid = state.user && state.user.user_id;
           S.logout().then(function () {
+            if (outUid) {
+              try { sessionStorage.removeItem('hl_welcome_ack_' + outUid); } catch (e) {}
+            }
             state.user = null;
             state.showWelcomeModal = false;
+            state.biometricModal = null;
+            state.activeReminderAlert = null;
             state.drawerOpen = false;
             state.activePage = 'dashboard';
             notify('Signed out safely.', 'info');
@@ -1439,12 +1823,7 @@
           break;
 
         case 'ack-welcome':
-          if (state.user) {
-            var todayStr = D.formatDateInTz(new Date(), state.user.timezone || 'Asia/Kolkata');
-            localStorage.setItem('hl_welcome_seen_' + state.user.user_id + '_' + todayStr, '1');
-          }
-          state.showWelcomeModal = false;
-          renderModals();
+          acknowledgeWelcomeModal();
           break;
 
         case 'open-android-modal':
@@ -1616,7 +1995,7 @@
             category: food.category,
             diet_type: food.dietType,
             quantity: 1,
-            unit: food.servingLabel,
+            unit: food.defaultUnit || food.servingLabel || 'serving',
             meal_time: D.getCurrentHhmm(state.user.timezone),
             calories: food.calories,
             protein_g: food.protein_g,
@@ -1734,7 +2113,7 @@
 
         case 'req-notif-perm':
           if (typeof Notification === 'undefined') {
-            notify('Browser notifications are not supported here.', 'error');
+            notify('Browser notifications are not supported here. In-app smart alerts remain active!', 'info');
             break;
           }
           Notification.requestPermission().then(function (perm) {
@@ -1743,16 +2122,48 @@
           });
           break;
 
+        case 'toggle-notif-sound':
+          state.notifSound = !(state.notifSound !== false);
+          try { localStorage.setItem('hl_notif_sound', state.notifSound ? '1' : '0'); } catch (e) {}
+          if (state.notifSound) playReminderChime();
+          notify(state.notifSound ? 'Reminder chime turned on.' : 'Reminder chime muted.', 'info');
+          renderPageOnly();
+          break;
+
         case 'test-notif':
-          notify('Test ping: Stay hydrated and take a 2-minute stretch break!', 'info');
-          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-            try {
-              new Notification('Healthy Life Reminder', {
-                body: 'Time for water and mindful posture!',
-                icon: './assets/icons/pwa-192x192.png',
-              });
-            } catch (e) {}
-          }
+          deliverReminder({
+            reminder_key: 'water',
+            title: 'Hydration & posture check-in: Drink +200 ml water now!',
+            scheduleLabel: 'Test Ping · Every 30 mins routine',
+            actionType: 'water',
+          }, D.getCurrentHhmm(state.user ? state.user.timezone : 'Asia/Kolkata'), true);
+          break;
+
+        case 'dismiss-reminder-alert':
+          state.activeReminderAlert = null;
+          $('#hl-reminder-banner-root').html('');
+          break;
+
+        case 'alert-quick-water':
+          var quickMl = Number($btn.attr('data-ml')) || 200;
+          S.createRecord('Water_Tracking', {
+            date: state.selectedDate,
+            time: D.getCurrentHhmm(state.user.timezone),
+            amount_ml: quickMl,
+            notes: 'Logged from reminder alert (' + quickMl + ' ml)',
+          }).then(function () {
+            state.activeReminderAlert = null;
+            notify('Logged ' + quickMl + ' ml water!', 'success');
+            return refreshAllData();
+          }).then(renderApp);
+          break;
+
+        case 'alert-log-meal':
+          state.activeMeal = $btn.attr('data-meal') || 'Breakfast';
+          state.activePage = 'nutrition';
+          state.activeReminderAlert = null;
+          renderApp();
+          global.scrollTo({ top: 0, behavior: 'smooth' });
           break;
 
         case 'toggle-reminder':
@@ -1786,8 +2197,26 @@
             notify('Biometric passkey registered!', 'success');
             renderPageOnly();
           }).catch(function (err) {
-            notify(err.message || 'Passkey registration failed.', 'error');
+            if (err && err.code === 'BIOMETRIC_PIN_FALLBACK') {
+              state.biometricModal = {
+                mode: 'setup',
+                deviceName: navigator.platform ? (navigator.platform + ' Quick-Unlock PIN') : 'Device Quick-Unlock PIN',
+                note: err.message,
+              };
+              renderModals();
+            } else {
+              notify((err && err.message) || 'Passkey registration failed.', 'error');
+            }
           });
+          break;
+
+        case 'open-biometric-pin-setup':
+          state.biometricModal = {
+            mode: 'setup',
+            deviceName: navigator.platform ? (navigator.platform + ' Quick-Unlock PIN') : 'Device Quick-Unlock PIN',
+            note: '',
+          };
+          renderModals();
           break;
 
         case 'delete-passkey':
@@ -1829,9 +2258,16 @@
             confirmLabel: 'Delete Everything',
           }).then(function (ok) {
             if (!ok) return;
+            var delUid = state.user && state.user.user_id;
             S.deleteAccount().then(function () {
+              if (delUid) {
+                try { sessionStorage.removeItem('hl_welcome_ack_' + delUid); } catch (e) {}
+              }
               state.user = null;
               state.passkeys = [];
+              state.showWelcomeModal = false;
+              state.biometricModal = null;
+              state.activeReminderAlert = null;
               state.activePage = 'dashboard';
               notify('Account and health data deleted.', 'info');
               renderApp();

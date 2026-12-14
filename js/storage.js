@@ -4,6 +4,7 @@
   var D = global.HLData;
   var DB_KEY = 'hl_static_db_v1';
   var PASSKEYS_KEY = 'hl_static_passkeys_v1';
+  var KNOWN_PASSKEYS_KEY = 'hl_known_passkeys_v1';
   var RESET_KEY = 'hl_static_resets_v1';
   var SESSION_KEY = 'hl_static_session_v1';
 
@@ -344,7 +345,58 @@
 
   function getUserPasskeysLocal(userId) {
     var list = loadJsonMap(PASSKEYS_KEY, []);
-    return list.filter(function (p) { return String(p.userId) === String(userId); });
+    return list.filter(function (p) { return String(p.userId) === String(userId); }).map(function (p) {
+      return {
+        id: p.id,
+        userId: p.userId,
+        email: p.email,
+        deviceName: p.deviceName,
+        kind: p.kind || 'webauthn',
+        createdAt: p.createdAt,
+      };
+    });
+  }
+
+  function getKnownPasskeys() {
+    var list = loadJsonMap(KNOWN_PASSKEYS_KEY, []);
+    return Array.isArray(list) ? list : [];
+  }
+
+  function rememberKnownPasskeys(passkeys, fallbackEmail) {
+    if (!Array.isArray(passkeys)) return;
+    var existing = getKnownPasskeys();
+    var map = {};
+    existing.forEach(function (k) { if (k && k.id) map[k.id] = k; });
+    passkeys.forEach(function (p) {
+      if (!p || !p.id) return;
+      map[p.id] = {
+        id: p.id,
+        email: p.email || fallbackEmail || '',
+        deviceName: p.deviceName || 'Device Passkey',
+        kind: p.kind || 'webauthn',
+      };
+    });
+    saveJsonMap(KNOWN_PASSKEYS_KEY, Object.keys(map).map(function (id) { return map[id]; }));
+  }
+
+  function forgetKnownPasskey(id) {
+    var next = getKnownPasskeys().filter(function (p) { return String(p.id) !== String(id); });
+    saveJsonMap(KNOWN_PASSKEYS_KEY, next);
+  }
+
+  function isWebAuthnBlockedError(err) {
+    var name = String((err && err.name) || '');
+    var msg = String((err && err.message) || '').toLowerCase();
+    return (
+      name === 'NotAllowedError' ||
+      name === 'SecurityError' ||
+      name === 'NotSupportedError' ||
+      msg.indexOf('not supported') !== -1 ||
+      msg.indexOf('publickey-credentials') !== -1 ||
+      msg.indexOf('not enabled') !== -1 ||
+      msg.indexOf('permissions policy') !== -1 ||
+      msg.indexOf('allowed') !== -1
+    );
   }
 
   // ── PURE JS ZIP BUILDER (FOR GITHUB PAGES CLIENT-SIDE ANDROID STUDIO .ZIP) ─
@@ -499,16 +551,21 @@
     me: function () {
       return probeServer().then(function (srv) {
         if (srv) {
-          return apiFetch('./api/auth/me');
+          return apiFetch('./api/auth/me').then(function (res) {
+            if (res && res.passkeys) rememberKnownPasskeys(res.passkeys, res.user && res.user.email);
+            return res;
+          });
         }
         var userId = getSessionUserIdLocal();
         if (!userId) throw new Error('Not signed in.');
         var db = loadDb();
         var userRow = db.Users.find(function (u) { return String(u.user_id) === String(userId); });
         if (!userRow) throw new Error('User not found.');
+        var pks = getUserPasskeysLocal(userId);
+        rememberKnownPasskeys(pks, userRow.email);
         return {
           user: serializeUser(userRow),
-          passkeys: getUserPasskeysLocal(userId),
+          passkeys: pks,
         };
       });
     },
@@ -521,6 +578,7 @@
             body: JSON.stringify({ email: email, password: password, remember_me: Boolean(rememberMe) }),
           }).then(function (res) {
             memoryToken = res.token;
+            if (res && res.passkeys) rememberKnownPasskeys(res.passkeys, res.user && res.user.email);
             return res;
           });
         }
@@ -531,10 +589,12 @@
         return verifyPasswordLocal(password, userRow.password_hash).then(function (valid) {
           if (!valid) throw new Error('Invalid email or password.');
           saveSessionLocal(userRow.user_id, Boolean(rememberMe));
+          var pks = getUserPasskeysLocal(userRow.user_id);
+          rememberKnownPasskeys(pks, userRow.email);
           return {
             token: 'local_' + userRow.user_id,
             user: serializeUser(userRow),
-            passkeys: getUserPasskeysLocal(userRow.user_id),
+            passkeys: pks,
           };
         });
       });
@@ -563,11 +623,22 @@
         if (!fullName || !dob || !mobile || !email || !password) {
           return Promise.reject(new Error('All required registration fields must be filled.'));
         }
+        if (fullName.length < 2) {
+          return Promise.reject(new Error('Please enter your full name (at least 2 characters).'));
+        }
+        var parsedDob = new Date(dob);
+        if (isNaN(parsedDob.getTime()) || parsedDob.getTime() > Date.now()) {
+          return Promise.reject(new Error('Please enter a valid date of birth in the past.'));
+        }
+        if (mobile.replace(/\D/g, '').length < 10) {
+          return Promise.reject(new Error('Please enter a valid mobile number (at least 10 digits).'));
+        }
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
           return Promise.reject(new Error('Please enter a valid email address.'));
         }
-        if (password.length < 6) {
-          return Promise.reject(new Error('Password must be at least 6 characters long.'));
+        var pwCheck = D.validatePassword(password);
+        if (!pwCheck.valid) {
+          return Promise.reject(new Error(pwCheck.error));
         }
         if (confirmPassword && password !== confirmPassword) {
           return Promise.reject(new Error('Passwords do not match.'));
@@ -701,8 +772,12 @@
           });
         }
         var norm = String(email || '').trim().toLowerCase();
-        if (!norm || !code || String(newPassword || '').length < 6) {
-          return Promise.reject(new Error('Valid email, 6-digit code, and password (min 6 chars) required.'));
+        var pwCheck = D.validatePassword(newPassword);
+        if (!norm || !code) {
+          return Promise.reject(new Error('Valid email and 6-digit code are required.'));
+        }
+        if (!pwCheck.valid) {
+          return Promise.reject(new Error(pwCheck.error));
         }
         var resets = loadJsonMap(RESET_KEY, {});
         var entry = resets[norm];
@@ -720,6 +795,43 @@
           saveJsonMap(RESET_KEY, resets);
           saveDb(db);
           return { ok: true, message: 'Password updated successfully.' };
+        });
+      });
+    },
+
+    changePassword: function (currentPassword, newPassword, confirmPassword) {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/auth/change-password', {
+            method: 'POST',
+            body: JSON.stringify({
+              current_password: currentPassword,
+              new_password: newPassword,
+              confirm_password: confirmPassword,
+            }),
+          });
+        }
+        var userId = getSessionUserIdLocal();
+        var db = loadDb();
+        var userRow = db.Users.find(function (u) { return String(u.user_id) === String(userId); });
+        if (!userRow) return Promise.reject(new Error('User not found.'));
+        return verifyPasswordLocal(currentPassword, userRow.password_hash).then(function (valid) {
+          if (!valid) throw new Error('Current password is incorrect.');
+          var pwCheck = D.validatePassword(newPassword);
+          if (!pwCheck.valid) throw new Error(pwCheck.error);
+          if (confirmPassword && newPassword !== confirmPassword) {
+            throw new Error('New password and confirm password do not match.');
+          }
+          if (currentPassword === newPassword) {
+            throw new Error('New password must be different from your current password.');
+          }
+          var salt = D.uid('slt');
+          return hashPasswordLocal(newPassword, salt).then(function (hash) {
+            userRow.password_hash = hash;
+            userRow.updated_at = new Date().toISOString();
+            saveDb(db);
+            return { ok: true, message: 'Password changed successfully.' };
+          });
         });
       });
     },
@@ -781,11 +893,107 @@
       });
     },
 
+    getKnownPasskeys: function () {
+      return getKnownPasskeys();
+    },
+
+    registerBiometricPin: function (user, pin, deviceName) {
+      var cleanPin = String(pin || '').trim();
+      if (!/^\d{4,6}$/.test(cleanPin)) {
+        return Promise.reject(new Error('Biometric Quick-Unlock PIN must be 4 to 6 digits.'));
+      }
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/auth/biometric-pin/register', {
+            method: 'POST',
+            body: JSON.stringify({
+              pin: cleanPin,
+              deviceName: deviceName || 'Device Quick-Unlock PIN',
+            }),
+          }).then(function (res) {
+            if (res && res.passkeys) rememberKnownPasskeys(res.passkeys, user && user.email);
+            return res;
+          });
+        }
+        var salt = D.uid('pins');
+        return hashPasswordLocal(cleanPin, salt).then(function (pinHash) {
+          var pks = loadJsonMap(PASSKEYS_KEY, []);
+          pks.push({
+            id: D.uid('pin'),
+            userId: user.user_id,
+            email: user.email,
+            deviceName: deviceName || 'Device Quick-Unlock PIN',
+            kind: 'pin',
+            pinHash: pinHash,
+            createdAt: new Date().toISOString(),
+          });
+          saveJsonMap(PASSKEYS_KEY, pks);
+          var pub = getUserPasskeysLocal(user.user_id);
+          rememberKnownPasskeys(pub, user.email);
+          return { ok: true, passkeys: pub };
+        });
+      });
+    },
+
+    loginWithBiometricPin: function (email, pin) {
+      var norm = String(email || '').trim().toLowerCase();
+      var cleanPin = String(pin || '').trim();
+      if (!norm || !/^\d{4,6}$/.test(cleanPin)) {
+        return Promise.reject(new Error('Email and a valid 4–6 digit passkey PIN are required.'));
+      }
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/auth/biometric-pin/login', {
+            method: 'POST',
+            body: JSON.stringify({ email: norm, pin: cleanPin }),
+          }).then(function (res) {
+            memoryToken = res.token;
+            if (res && res.passkeys) rememberKnownPasskeys(res.passkeys, res.user && res.user.email);
+            return res;
+          });
+        }
+        var allPks = loadJsonMap(PASSKEYS_KEY, []);
+        var pinKeys = allPks.filter(function (p) {
+          return String(p.email).toLowerCase() === norm && p.kind === 'pin' && p.pinHash;
+        });
+        if (pinKeys.length === 0) {
+          return Promise.reject(new Error('No biometric PIN passkey found for this email. Sign in with password and register one in Profile.'));
+        }
+        return Promise.all(pinKeys.map(function (pk) {
+          return verifyPasswordLocal(cleanPin, pk.pinHash).then(function (ok) { return ok ? pk : null; });
+        })).then(function (matches) {
+          var matched = matches.find(Boolean);
+          if (!matched) throw new Error('Incorrect biometric PIN passkey.');
+          var db = loadDb();
+          var userRow = db.Users.find(function (u) { return String(u.user_id) === String(matched.userId); });
+          if (!userRow) throw new Error('Associated account not found.');
+          saveSessionLocal(userRow.user_id, true);
+          var pub = getUserPasskeysLocal(userRow.user_id);
+          rememberKnownPasskeys(pub, userRow.email);
+          return {
+            token: 'local_' + userRow.user_id,
+            user: serializeUser(userRow),
+            passkeys: pub,
+          };
+        });
+      });
+    },
+
     registerPasskey: function (user, deviceName) {
       return probeServer().then(function (srv) {
         if (!global.PublicKeyCredential || !navigator.credentials) {
-          throw new Error('Biometric passkeys are not supported in this browser.');
+          var unsupErr = new Error('Native WebAuthn biometrics unavailable here.');
+          unsupErr.code = 'BIOMETRIC_PIN_FALLBACK';
+          throw unsupErr;
         }
+        var handleWebAuthnCatch = function (err) {
+          if (isWebAuthnBlockedError(err)) {
+            var fb = new Error('Browser preview blocks hardware WebAuthn here; use a Device PIN Passkey instead.');
+            fb.code = 'BIOMETRIC_PIN_FALLBACK';
+            throw fb;
+          }
+          throw err;
+        };
         if (srv) {
           return apiFetch('./api/auth/webauthn/register-options', { method: 'POST', body: '{}' })
             .then(function (opts) {
@@ -815,7 +1023,7 @@
                   authenticatorSelection: { userVerification: 'preferred', residentKey: 'preferred' },
                   timeout: 60000,
                 },
-              }).then(function (cred) {
+              }).catch(handleWebAuthnCatch).then(function (cred) {
                 if (!cred) throw new Error('Passkey creation cancelled.');
                 return apiFetch('./api/auth/webauthn/register-verify', {
                   method: 'POST',
@@ -824,6 +1032,9 @@
                     clientDataJSON: bufToB64u(cred.response.clientDataJSON),
                     deviceName: deviceName || navigator.platform || 'Biometric Device',
                   }),
+                }).then(function (res) {
+                  if (res && res.passkeys) rememberKnownPasskeys(res.passkeys, user && user.email);
+                  return res;
                 });
               });
             });
@@ -841,7 +1052,7 @@
             authenticatorSelection: { userVerification: 'preferred', residentKey: 'preferred' },
             timeout: 60000,
           },
-        }).then(function (cred) {
+        }).catch(handleWebAuthnCatch).then(function (cred) {
           if (!cred) throw new Error('Passkey creation cancelled.');
           var pks = loadJsonMap(PASSKEYS_KEY, []);
           pks.push({
@@ -849,19 +1060,50 @@
             userId: user.user_id,
             email: user.email,
             deviceName: deviceName || navigator.platform || 'Biometric Device',
+            kind: 'webauthn',
             createdAt: new Date().toISOString(),
           });
           saveJsonMap(PASSKEYS_KEY, pks);
-          return { ok: true, passkeys: getUserPasskeysLocal(user.user_id) };
+          var pub = getUserPasskeysLocal(user.user_id);
+          rememberKnownPasskeys(pub, user.email);
+          return { ok: true, passkeys: pub };
         });
       });
     },
 
     loginWithPasskey: function (email) {
       return probeServer().then(function (srv) {
-        if (!global.PublicKeyCredential || !navigator.credentials) {
-          throw new Error('Biometric authentication is not supported on this device or browser.');
+        var known = getKnownPasskeys();
+        var normEmail = String(email || '').trim().toLowerCase();
+        var knownWebAuthnIds = known
+          .filter(function (k) { return k.kind !== 'pin' && (!normEmail || String(k.email).toLowerCase() === normEmail); })
+          .map(function (k) { return k.id; });
+        var hasKnownPin = known.some(function (k) {
+          return k.kind === 'pin' && (!normEmail || String(k.email).toLowerCase() === normEmail);
+        });
+
+        // If user has a PIN passkey for this email and no WebAuthn credential, go straight to PIN unlock
+        if (hasKnownPin && knownWebAuthnIds.length === 0) {
+          var pinErr = new Error('Enter your Device Biometric PIN Passkey to unlock.');
+          pinErr.code = 'BIOMETRIC_PIN_FALLBACK';
+          throw pinErr;
         }
+
+        if (!global.PublicKeyCredential || !navigator.credentials) {
+          var unsupErr = new Error('Native WebAuthn biometrics unavailable here.');
+          unsupErr.code = 'BIOMETRIC_PIN_FALLBACK';
+          throw unsupErr;
+        }
+
+        var handleWebAuthnCatch = function (err) {
+          if (isWebAuthnBlockedError(err)) {
+            var fb = new Error('Native WebAuthn is restricted inside embedded previews. Unlock with your Device PIN Passkey.');
+            fb.code = 'BIOMETRIC_PIN_FALLBACK';
+            throw fb;
+          }
+          throw err;
+        };
+
         var b64uToBuf = function (s) {
           var pad = '='.repeat((4 - (s.length % 4)) % 4);
           var raw = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/'));
@@ -879,7 +1121,7 @@
         if (srv) {
           return apiFetch('./api/auth/webauthn/login-options', {
             method: 'POST',
-            body: JSON.stringify({ email: email }),
+            body: JSON.stringify({ email: email, credentialIds: knownWebAuthnIds }),
           }).then(function (opts) {
             return navigator.credentials.get({
               publicKey: {
@@ -891,7 +1133,7 @@
                 userVerification: 'preferred',
                 timeout: 60000,
               },
-            }).then(function (assertion) {
+            }).catch(handleWebAuthnCatch).then(function (assertion) {
               if (!assertion) throw new Error('Biometric verification cancelled.');
               return apiFetch('./api/auth/webauthn/login-verify', {
                 method: 'POST',
@@ -901,18 +1143,21 @@
                 }),
               }).then(function (res) {
                 memoryToken = res.token;
+                if (res && res.passkeys) rememberKnownPasskeys(res.passkeys, res.user && res.user.email);
                 return res;
               });
             });
           });
         }
 
-        var allPks = loadJsonMap(PASSKEYS_KEY, []);
-        var filtered = email
-          ? allPks.filter(function (p) { return p.email.toLowerCase() === String(email).trim().toLowerCase(); })
+        var allPks = loadJsonMap(PASSKEYS_KEY, []).filter(function (p) { return (p.kind || 'webauthn') === 'webauthn'; });
+        var filtered = normEmail
+          ? allPks.filter(function (p) { return p.email.toLowerCase() === normEmail; })
           : allPks;
         if (filtered.length === 0) {
-          return Promise.reject(new Error('No matching passkey registered on this browser.'));
+          var noCredErr = new Error('No hardware passkey found. Unlock with your Device PIN Passkey.');
+          noCredErr.code = 'BIOMETRIC_PIN_FALLBACK';
+          throw noCredErr;
         }
         var challenge = new Uint8Array(32);
         global.crypto.getRandomValues(challenge);
@@ -924,7 +1169,7 @@
             userVerification: 'preferred',
             timeout: 60000,
           },
-        }).then(function (assertion) {
+        }).catch(handleWebAuthnCatch).then(function (assertion) {
           if (!assertion) throw new Error('Biometric verification cancelled.');
           var matched = allPks.find(function (p) { return p.id === assertion.id; });
           if (!matched) throw new Error('Passkey not recognized.');
@@ -932,16 +1177,19 @@
           var userRow = db.Users.find(function (u) { return String(u.user_id) === String(matched.userId); });
           if (!userRow) throw new Error('Associated account not found.');
           saveSessionLocal(userRow.user_id, true);
+          var pub = getUserPasskeysLocal(userRow.user_id);
+          rememberKnownPasskeys(pub, userRow.email);
           return {
             token: 'local_' + userRow.user_id,
             user: serializeUser(userRow),
-            passkeys: getUserPasskeysLocal(userRow.user_id),
+            passkeys: pub,
           };
         });
       });
     },
 
     removePasskey: function (id) {
+      forgetKnownPasskey(id);
       return probeServer().then(function (srv) {
         if (srv) {
           return apiFetch('./api/auth/webauthn/' + encodeURIComponent(id), { method: 'DELETE' });

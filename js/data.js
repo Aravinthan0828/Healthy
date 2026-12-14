@@ -52,20 +52,20 @@
     { title: 'Reading', category: 'Growth', target_time: '21:30' },
     { title: 'Spending time with family', category: 'Family', target_time: '19:30' },
     { title: 'Reducing screen time', category: 'Wellbeing', target_time: '22:00' },
-    { title: 'Going to bed on time', category: 'Sleep', target_time: '22:30' },
+    { title: 'Going to bed on time', category: 'Sleep', target_time: '22:00' },
   ];
 
   var PREDEFINED_REMINDERS = [
     { reminder_key: 'wake_up', title: 'Wake-up & Morning Hydration', time: '06:00', frequency: 'daily' },
-    { reminder_key: 'water', title: 'Water Consumption Check-in', time: '10:00', frequency: 'hourly' },
-    { reminder_key: 'breakfast', title: 'Healthy Breakfast Reminder', time: '08:30', frequency: 'daily' },
-    { reminder_key: 'lunch', title: 'Balanced Lunch Reminder', time: '13:00', frequency: 'daily' },
-    { reminder_key: 'dinner', title: 'Light & Nutritious Dinner', time: '19:45', frequency: 'daily' },
+    { reminder_key: 'water', title: 'Drink Water (Every 30 mins)', time: '06:30', frequency: 'every_30m' },
+    { reminder_key: 'breakfast', title: 'Breakfast Reminder (8:00–10:00 AM · every 10m until logged)', time: '08:00', frequency: 'window_10m' },
+    { reminder_key: 'lunch', title: 'Lunch Reminder (12:30–2:00 PM · every 10m until logged)', time: '12:30', frequency: 'window_10m' },
+    { reminder_key: 'dinner', title: 'Dinner Reminder (7:00–9:00 PM · every 10m until logged)', time: '19:00', frequency: 'window_10m' },
     { reminder_key: 'exercise', title: 'Daily Exercise & Movement', time: '07:00', frequency: 'daily' },
     { reminder_key: 'fruits_veggies', title: 'Fruits & Vegetables Serving', time: '16:30', frequency: 'daily' },
     { reminder_key: 'meditation', title: 'Mindful Meditation Break', time: '07:30', frequency: 'daily' },
     { reminder_key: 'bathing', title: 'Refreshing Bath & Hygiene', time: '07:45', frequency: 'daily' },
-    { reminder_key: 'bedtime', title: 'Bedtime Wind-down & Screen Off', time: '22:15', frequency: 'daily' },
+    { reminder_key: 'bedtime', title: "It's time to sleep and keep good health!", time: '22:00', frequency: 'daily' },
     { reminder_key: 'daily_report', title: 'Submit & Share Daily Report', time: '21:15', frequency: 'daily' },
   ];
 
@@ -795,6 +795,10 @@
     utensils: '<path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/>',
     x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
     alertTriangle: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+    alertCircle: '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
+    lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+    volume2: '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>',
+    volumeX: '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>',
   };
 
   function iconSvg(name, size, extraClass, styleStr) {
@@ -933,6 +937,167 @@
     return (prefix || 'id') + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
   }
 
+  function validatePassword(pw) {
+    var s = String(pw || '');
+    var checks = {
+      length: s.length >= 8,
+      upper: /[A-Z]/.test(s),
+      lower: /[a-z]/.test(s),
+      number: /[0-9]/.test(s),
+      special: /[^A-Za-z0-9]/.test(s),
+    };
+    var score = (checks.length ? 1 : 0) +
+      (checks.upper ? 1 : 0) +
+      (checks.lower ? 1 : 0) +
+      (checks.number ? 1 : 0) +
+      (checks.special ? 1 : 0);
+    var label = score <= 1 ? 'Very Weak' : score === 2 ? 'Weak' : score === 3 ? 'Fair' : score === 4 ? 'Good' : 'Strong';
+    var error = '';
+    if (!checks.length) error = 'Password must be at least 8 characters long.';
+    else if (!checks.upper) error = 'Include at least 1 uppercase letter (A-Z).';
+    else if (!checks.lower) error = 'Include at least 1 lowercase letter (a-z).';
+    else if (!checks.number) error = 'Include at least 1 number (0-9).';
+    else if (!checks.special) error = 'Include at least 1 special character (e.g., !@#$%).';
+    return {
+      valid: score === 5,
+      score: score,
+      maxScore: 5,
+      label: label,
+      checks: checks,
+      error: error,
+    };
+  }
+
+  function hhmmToMin(hhmm) {
+    var parts = String(hhmm || '').split(':').map(Number);
+    if (parts.length < 2 || isNaN(parts[0]) || isNaN(parts[1])) return -1;
+    return parts[0] * 60 + parts[1];
+  }
+
+  function getEffectiveReminderConfig(r) {
+    var key = String((r && r.reminder_key) || '');
+    var freq = String((r && r.frequency) || 'daily');
+    var title = String((r && r.title) || 'Wellness Reminder');
+    var time = String((r && r.time) || '08:00');
+    if (key === 'water') {
+      return {
+        reminder_key: 'water',
+        mode: 'every_30m',
+        startMin: 6 * 60,
+        endMin: 22 * 60 + 30,
+        intervalMin: 30,
+        title: 'Time to drink water (+200 ml hydration check-in)',
+        scheduleLabel: 'Every 30 mins (06:00 – 22:30)',
+        actionType: 'water',
+      };
+    }
+    if (key === 'breakfast') {
+      return {
+        reminder_key: 'breakfast',
+        mode: 'window_10m',
+        startMin: 8 * 60,
+        endMin: 10 * 60,
+        intervalMin: 10,
+        mealType: 'Breakfast',
+        title: 'Breakfast reminder: log your healthy breakfast to complete today\'s goal',
+        scheduleLabel: '08:00 – 10:00 AM · every 10 mins until logged',
+        actionType: 'meal',
+      };
+    }
+    if (key === 'lunch') {
+      return {
+        reminder_key: 'lunch',
+        mode: 'window_10m',
+        startMin: 12 * 60 + 30,
+        endMin: 14 * 60,
+        intervalMin: 10,
+        mealType: 'Lunch',
+        title: 'Lunch reminder: enjoy & log your balanced lunch to pause alerts',
+        scheduleLabel: '12:30 – 02:00 PM · every 10 mins until logged',
+        actionType: 'meal',
+      };
+    }
+    if (key === 'dinner') {
+      return {
+        reminder_key: 'dinner',
+        mode: 'window_10m',
+        startMin: 19 * 60,
+        endMin: 21 * 60,
+        intervalMin: 10,
+        mealType: 'Dinner',
+        title: 'Dinner reminder: log your light, nutritious dinner',
+        scheduleLabel: '07:00 – 09:00 PM · every 10 mins until logged',
+        actionType: 'meal',
+      };
+    }
+    if (key === 'bedtime') {
+      var effectiveBedTime = (!r.time || r.time === '22:15') ? '22:00' : r.time;
+      return {
+        reminder_key: 'bedtime',
+        mode: 'daily',
+        targetTime: effectiveBedTime,
+        title: "It's time to sleep and keep good health!",
+        scheduleLabel: 'Daily at ' + effectiveBedTime + ' (10:00 PM)',
+        actionType: 'sleep',
+      };
+    }
+    if (freq === 'every_30m') {
+      return {
+        reminder_key: key,
+        mode: 'every_30m',
+        startMin: 6 * 60,
+        endMin: 22 * 60 + 30,
+        intervalMin: 30,
+        title: title,
+        scheduleLabel: 'Every 30 mins (06:00 – 22:30)',
+        actionType: 'none',
+      };
+    }
+    if (freq === 'window_10m') {
+      var st = hhmmToMin(time);
+      if (st < 0) st = 8 * 60;
+      return {
+        reminder_key: key,
+        mode: 'window_10m',
+        startMin: st,
+        endMin: Math.min(23 * 60 + 50, st + 120),
+        intervalMin: 10,
+        title: title,
+        scheduleLabel: 'Every 10 mins for 2 hrs from ' + time,
+        actionType: 'none',
+      };
+    }
+    if (freq === 'hourly') {
+      return {
+        reminder_key: key,
+        mode: 'hourly',
+        startMin: 7 * 60,
+        endMin: 22 * 60,
+        intervalMin: 60,
+        title: title,
+        scheduleLabel: 'Hourly (07:00 – 22:00)',
+        actionType: 'none',
+      };
+    }
+    return {
+      reminder_key: key,
+      mode: freq === 'weekdays' ? 'weekdays' : 'daily',
+      targetTime: time,
+      title: title,
+      scheduleLabel: (freq === 'weekdays' ? 'Weekdays' : 'Daily') + ' at ' + time,
+      actionType: 'none',
+    };
+  }
+
+  function evaluateBmiCategory(bmi) {
+    var v = Number(bmi) || 0;
+    if (v <= 0) return { label: 'N/A', tone: 'var(--hl-text-muted)' };
+    if (v < 18.5) return { label: 'Underweight', tone: '#0284c7' };
+    if (v < 25) return { label: 'Healthy Range', tone: '#059669' };
+    if (v < 30) return { label: 'Overweight', tone: '#d97706' };
+    return { label: 'Elevated', tone: '#dc2626' };
+  }
+
   global.HLData = {
     WORKSHEET_NAMES: WORKSHEET_NAMES,
     DEFAULT_GOALS: DEFAULT_GOALS,
@@ -965,5 +1130,9 @@
     getDefaultAvatar: getDefaultAvatar,
     applyThemeToDocument: applyThemeToDocument,
     uid: uid,
+    validatePassword: validatePassword,
+    hhmmToMin: hhmmToMin,
+    getEffectiveReminderConfig: getEffectiveReminderConfig,
+    evaluateBmiCategory: evaluateBmiCategory,
   };
 })(window);

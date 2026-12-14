@@ -183,7 +183,7 @@ export interface NotificationSetting extends BaseRecord {
   title: string;
   time: string; // HH:mm
   enabled: boolean;
-  frequency: 'daily' | 'hourly' | 'weekdays';
+  frequency: 'daily' | 'hourly' | 'weekdays' | 'every_30m' | 'window_10m';
   channel: 'browser' | 'in_app';
 }
 
@@ -270,25 +270,25 @@ export const PREDEFINED_HABITS: Array<{
   { title: 'Reading', category: 'Growth', target_time: '21:30' },
   { title: 'Spending time with family', category: 'Family', target_time: '19:30' },
   { title: 'Reducing screen time', category: 'Wellbeing', target_time: '22:00' },
-  { title: 'Going to bed on time', category: 'Sleep', target_time: '22:30' },
+  { title: 'Going to bed on time', category: 'Sleep', target_time: '22:00' },
 ];
 
 export const PREDEFINED_REMINDERS: Array<{
   reminder_key: string;
   title: string;
   time: string;
-  frequency: 'daily' | 'hourly' | 'weekdays';
+  frequency: 'daily' | 'hourly' | 'weekdays' | 'every_30m' | 'window_10m';
 }> = [
   { reminder_key: 'wake_up', title: 'Wake-up & Morning Hydration', time: '06:00', frequency: 'daily' },
-  { reminder_key: 'water', title: 'Water Consumption Check-in', time: '10:00', frequency: 'hourly' },
-  { reminder_key: 'breakfast', title: 'Healthy Breakfast Reminder', time: '08:30', frequency: 'daily' },
-  { reminder_key: 'lunch', title: 'Balanced Lunch Reminder', time: '13:00', frequency: 'daily' },
-  { reminder_key: 'dinner', title: 'Light & Nutritious Dinner', time: '19:45', frequency: 'daily' },
+  { reminder_key: 'water', title: 'Drink Water (Every 30 mins)', time: '06:30', frequency: 'every_30m' },
+  { reminder_key: 'breakfast', title: 'Breakfast Reminder (8:00–10:00 AM · every 10m until logged)', time: '08:00', frequency: 'window_10m' },
+  { reminder_key: 'lunch', title: 'Lunch Reminder (12:30–2:00 PM · every 10m until logged)', time: '12:30', frequency: 'window_10m' },
+  { reminder_key: 'dinner', title: 'Dinner Reminder (7:00–9:00 PM · every 10m until logged)', time: '19:00', frequency: 'window_10m' },
   { reminder_key: 'exercise', title: 'Daily Exercise & Movement', time: '07:00', frequency: 'daily' },
   { reminder_key: 'fruits_veggies', title: 'Fruits & Vegetables Serving', time: '16:30', frequency: 'daily' },
   { reminder_key: 'meditation', title: 'Mindful Meditation Break', time: '07:30', frequency: 'daily' },
   { reminder_key: 'bathing', title: 'Refreshing Bath & Hygiene', time: '07:45', frequency: 'daily' },
-  { reminder_key: 'bedtime', title: 'Bedtime Wind-down & Screen Off', time: '22:15', frequency: 'daily' },
+  { reminder_key: 'bedtime', title: "It's time to sleep and keep good health!", time: '22:00', frequency: 'daily' },
   { reminder_key: 'daily_report', title: 'Submit & Share Daily Report', time: '21:15', frequency: 'daily' },
 ];
 

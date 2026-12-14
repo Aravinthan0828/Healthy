@@ -38,7 +38,9 @@ import {
   verifyAndConsumeResetCode,
   getUserPasskeys,
   getPasskeysByEmail,
+  getPasskeysByCredentialIds,
   findPasskeyById,
+  verifyBiometricPinForEmail,
   saveUserPasskey,
   deleteUserPasskey,
   deleteAllPasskeysForUser,
@@ -119,6 +121,29 @@ function sanitizeNumber(val: unknown, fallback = 0, min = 0, max = 100000): numb
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, n));
+}
+
+function validatePasswordStrength(password: string): string | null {
+  if (!password || password.length < 8) {
+    return 'Password must be at least 8 characters long.';
+  }
+  if (!/[A-Z]/.test(password)) {
+    return 'Password must include at least one uppercase letter (A-Z).';
+  }
+  if (!/[a-z]/.test(password)) {
+    return 'Password must include at least one lowercase letter (a-z).';
+  }
+  if (!/[0-9]/.test(password)) {
+    return 'Password must include at least one number (0-9).';
+  }
+  if (!/[^A-Za-z0-9]/.test(password)) {
+    return 'Password must include at least one special character (e.g., !@#$%).';
+  }
+  return null;
+}
+
+function countDigits(str: string): number {
+  return String(str || '').replace(/\D/g, '').length;
 }
 
 const AVATARS_DIR = path.resolve(process.cwd(), 'data', 'avatars');
@@ -408,12 +433,26 @@ async function startServer() {
         res.status(400).json({ error: 'All required registration fields must be filled.' });
         return;
       }
+      if (full_name.length < 2) {
+        res.status(400).json({ error: 'Please enter your full name (at least 2 characters).' });
+        return;
+      }
+      const parsedDob = new Date(dob);
+      if (isNaN(parsedDob.getTime()) || parsedDob.getTime() > Date.now()) {
+        res.status(400).json({ error: 'Please enter a valid date of birth in the past.' });
+        return;
+      }
+      if (countDigits(mobile) < 10) {
+        res.status(400).json({ error: 'Please enter a valid mobile number (at least 10 digits).' });
+        return;
+      }
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         res.status(400).json({ error: 'Please enter a valid email address.' });
         return;
       }
-      if (password.length < 6) {
-        res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+      const pwError = validatePasswordStrength(password);
+      if (pwError) {
+        res.status(400).json({ error: pwError });
         return;
       }
       if (confirmPassword && password !== confirmPassword) {
@@ -582,8 +621,13 @@ async function startServer() {
     const email = sanitizeString(req.body.email, 120).toLowerCase();
     const code = sanitizeString(req.body.code, 10);
     const newPassword = String(req.body.new_password || '');
-    if (!email || !code || newPassword.length < 6) {
-      res.status(400).json({ error: 'Valid email, 6-digit code, and password (min 6 chars) required.' });
+    if (!email || !code) {
+      res.status(400).json({ error: 'Valid email and 6-digit verification code are required.' });
+      return;
+    }
+    const pwError = validatePasswordStrength(newPassword);
+    if (pwError) {
+      res.status(400).json({ error: pwError });
       return;
     }
     const userRow = findUserByEmail(email);
@@ -595,6 +639,43 @@ async function startServer() {
       password_hash: hashPassword(newPassword),
     });
     res.json({ ok: true, message: 'Password updated successfully.' });
+  });
+
+  app.post('/api/auth/change-password', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const userId = req.auth!.userId;
+      const currentPassword = String(req.body.current_password || '');
+      const newPassword = String(req.body.new_password || '');
+      const confirmPassword = String(req.body.confirm_password || '');
+      const userRow = findUserById(userId);
+      if (!userRow) {
+        res.status(404).json({ error: 'User not found.' });
+        return;
+      }
+      if (!currentPassword || !verifyPassword(currentPassword, userRow.password_hash)) {
+        res.status(401).json({ error: 'Current password is incorrect.' });
+        return;
+      }
+      const pwError = validatePasswordStrength(newPassword);
+      if (pwError) {
+        res.status(400).json({ error: pwError });
+        return;
+      }
+      if (confirmPassword && newPassword !== confirmPassword) {
+        res.status(400).json({ error: 'New password and confirm password do not match.' });
+        return;
+      }
+      if (currentPassword === newPassword) {
+        res.status(400).json({ error: 'New password must be different from your current password.' });
+        return;
+      }
+      await updateUserRow('Users', userRow.id, userId, {
+        password_hash: hashPassword(newPassword),
+      });
+      res.json({ ok: true, message: 'Password changed successfully.' });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Could not update password.' });
+    }
   });
 
   app.patch('/api/auth/profile', requireAuth, async (req: AuthedRequest, res) => {
@@ -716,6 +797,7 @@ async function startServer() {
       userId,
       email: req.auth!.email,
       deviceName: sanitizeString(deviceName || 'Device Biometric Passkey', 80),
+      kind: 'webauthn',
       createdAt: new Date().toISOString(),
     });
     res.json({ ok: true, passkeys: getUserPasskeys(userId) });
@@ -723,10 +805,12 @@ async function startServer() {
 
   app.post('/api/auth/webauthn/login-options', (req, res) => {
     const email = sanitizeString(req.body.email || '', 120).toLowerCase();
+    const clientCredIds = Array.isArray(req.body.credentialIds) ? req.body.credentialIds : [];
     const challenge = issueWebAuthnChallenge();
-    const allowCredentials = email
-      ? getPasskeysByEmail(email).map((p) => ({ id: p.id, type: 'public-key' }))
-      : [];
+    const matchedPasskeys = email
+      ? getPasskeysByEmail(email).filter((p) => (p.kind || 'webauthn') === 'webauthn')
+      : getPasskeysByCredentialIds(clientCredIds);
+    const allowCredentials = matchedPasskeys.map((p) => ({ id: p.id, type: 'public-key' }));
     res.json({
       challenge,
       rpId: req.hostname || 'localhost',
@@ -748,6 +832,53 @@ async function startServer() {
     const passkey = findPasskeyById(String(id));
     if (!passkey) {
       res.status(401).json({ error: 'No matching passkey registered on this server.' });
+      return;
+    }
+    const userRow = findUserById(passkey.userId);
+    if (!userRow) {
+      res.status(404).json({ error: 'Associated user account not found.' });
+      return;
+    }
+    const token = createSessionToken(userRow.user_id, userRow.email, true);
+    setSessionCookie(res, token, true);
+    res.json({
+      token,
+      user: serializeUserProfile(userRow),
+      passkeys: getUserPasskeys(userRow.user_id),
+    });
+  });
+
+  app.post('/api/auth/biometric-pin/register', requireAuth, (req: AuthedRequest, res) => {
+    const userId = req.auth!.userId;
+    const pin = sanitizeString(req.body.pin, 12);
+    const deviceName = sanitizeString(req.body.deviceName || 'Device Quick-Unlock PIN', 80);
+    if (!/^\d{4,6}$/.test(pin)) {
+      res.status(400).json({ error: 'Biometric PIN passkey must be 4 to 6 digits.' });
+      return;
+    }
+    const id = `pin_${crypto.randomUUID().slice(0, 12)}`;
+    saveUserPasskey({
+      id,
+      userId,
+      email: req.auth!.email,
+      deviceName,
+      kind: 'pin',
+      pinHash: hashPassword(pin),
+      createdAt: new Date().toISOString(),
+    });
+    res.json({ ok: true, id, passkeys: getUserPasskeys(userId) });
+  });
+
+  app.post('/api/auth/biometric-pin/login', (req, res) => {
+    const email = sanitizeString(req.body.email || '', 120).toLowerCase();
+    const pin = sanitizeString(req.body.pin || '', 12);
+    if (!email || !/^\d{4,6}$/.test(pin)) {
+      res.status(400).json({ error: 'Email and a valid 4–6 digit passkey PIN are required.' });
+      return;
+    }
+    const passkey = verifyBiometricPinForEmail(email, pin);
+    if (!passkey) {
+      res.status(401).json({ error: 'Invalid email or biometric PIN passkey.' });
       return;
     }
     const userRow = findUserById(passkey.userId);
