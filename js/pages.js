@@ -856,7 +856,7 @@
             '<div class="hl-muted-box p-3 d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-3">' +
               '<div class="min-w-0">' +
                 '<div class="fw-bold" style="font-size:0.875rem;">2. Download Android Studio Project (.zip)</div>' +
-                '<p class="text-muted-hl mb-0 mt-1" style="font-size:12px;">Complete Gradle/Kotlin Android wrapper with launcher icon, WebView &amp; file downloads.</p>' +
+                '<p class="text-muted-hl mb-0 mt-1" style="font-size:12px;">Complete Gradle/Kotlin Android app with native AlarmManager background notifications (rings when app is closed), BootReceiver, launcher icon &amp; downloads.</p>' +
               '</div>' +
               '<button type="button" data-action="download-android-zip" class="hl-btn-outline flex-shrink-0" style="background-color:var(--hl-surface);min-height:42px;font-size:12px;">' +
                 '<span style="color:var(--hl-secondary);">' + D.iconSvg('folderArchive', 16) + '</span>' +
@@ -2451,6 +2451,7 @@
     var activeCount = reminders.filter(function (r) { return String(r.enabled) === 'true' || r.enabled === true; }).length;
     var perm = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
     var soundOn = state.notifSound !== false;
+    var push = state.pushStatus || { supported: false, subscribed: false, subscribedCount: 0, loading: false, nativeAndroid: false, nativeAlarmCount: 0 };
     var s = state.summary || { mealsStatus: {}, waterMl: 0, waterGoalMl: 3000, sleepMin: 0 };
     var meals = s.mealsStatus || {};
 
@@ -2498,17 +2499,26 @@
         }) +
 
         '<div class="hl-card d-flex flex-column gap-3">' +
-          '<div class="d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-3">' +
+          '<div class="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-3">' +
             '<div>' +
-              '<h2 class="fw-bold mb-0" style="font-size:1.2rem;">Alert Channels &amp; Sound</h2>' +
-              '<p class="text-muted-hl mb-0 mt-1" style="font-size:12px;">In-app alert banner + toast + soft chime work everywhere; browser permission: <strong class="text-capitalize">' + D.escapeHtml(perm) + '</strong></p>' +
+              '<h2 class="fw-bold mb-0" style="font-size:1.2rem;">Background Mobile Alerts (Even When App Closed)</h2>' +
+              '<p class="text-muted-hl mb-0 mt-1" style="font-size:12px;">' +
+                (push.nativeAndroid
+                  ? 'Native Android AlarmManager active (' + push.nativeAlarmCount + ' scheduled background alarms) · Rings even when app is closed or phone reboots.'
+                  : push.subscribed
+                  ? 'Background Web Push is <strong>Active</strong> (' + push.subscribedCount + ' subscribed device' + (push.subscribedCount === 1 ? '' : 's') + ') · Rings like WhatsApp even when browser/PWA is closed.'
+                  : 'Browser permission: <strong class="text-capitalize">' + D.escapeHtml(perm) + '</strong> · Enable Background Push so reminders ring on your phone even when the app is completely closed.') +
+              '</p>' +
             '</div>' +
             '<div class="d-flex flex-wrap gap-2">' +
-              (perm !== 'granted'
-                ? '<button type="button" data-action="req-notif-perm" class="hl-btn-gradient" style="min-height:40px;font-size:12px;">' + D.iconSvg('bellRing', 16) + '<span>Enable Browser Alerts</span></button>'
-                : '') +
+              (push.nativeAndroid
+                ? '<button type="button" data-action="test-native-android-alarm" class="hl-btn-gradient" style="min-height:40px;font-size:12px;">' + D.iconSvg('bellRing', 16) + '<span>Test Closed-App Alarm (5s)</span></button>'
+                : !push.subscribed
+                ? '<button type="button" data-action="enable-bg-push" ' + (push.loading ? 'disabled ' : '') + 'class="hl-btn-gradient" style="min-height:40px;font-size:12px;">' + D.iconSvg('bellRing', 16) + '<span>' + (push.loading ? 'Enabling...' : 'Enable Background Push') + '</span></button>'
+                : '<button type="button" data-action="test-bg-push-delayed" class="hl-btn-gradient" style="min-height:40px;font-size:12px;">' + D.iconSvg('bellRing', 16) + '<span>Test Closed-App Push (5s)</span></button>' +
+                  '<button type="button" data-action="disable-bg-push" ' + (push.loading ? 'disabled ' : '') + 'class="hl-btn-outline" style="min-height:40px;font-size:12px;"><span>Pause Push</span></button>') +
               '<button type="button" data-action="toggle-notif-sound" class="hl-btn-outline" style="min-height:40px;font-size:12px;">' + D.iconSvg(soundOn ? 'volume2' : 'volumeX', 16) + '<span>' + (soundOn ? 'Chime On' : 'Chime Muted') + '</span></button>' +
-              '<button type="button" data-action="test-notif" class="hl-btn-outline" style="min-height:40px;font-size:12px;">' + D.iconSvg('bell', 16) + '<span>Test Alert</span></button>' +
+              '<button type="button" data-action="test-notif" class="hl-btn-outline" style="min-height:40px;font-size:12px;">' + D.iconSvg('bell', 16) + '<span>Test In-App Alert</span></button>' +
             '</div>' +
           '</div>' +
 

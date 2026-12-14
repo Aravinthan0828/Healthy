@@ -50,6 +50,14 @@ import {
 } from './server/auth.ts';
 import { GOOGLE_APPS_SCRIPT_CODE } from './server/appsScriptTemplate.ts';
 import { buildAndroidProjectZip } from './server/androidProjectZip.ts';
+import {
+  getPublicVapidKey,
+  getUserPushSubscriptions,
+  saveUserPushSubscription,
+  removeUserPushSubscription,
+  sendTestPushToUser,
+  startPushScheduler,
+} from './server/pushService.ts';
 
 interface AuthedRequest extends Request {
   auth?: {
@@ -394,6 +402,7 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '8mb' }));
+  startPushScheduler();
 
   // Healthcheck
   app.get('/api/health', (_req, res) => {
@@ -1329,6 +1338,64 @@ async function startServer() {
       res.json({ ok: true, result: parsed });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Google Sheets sync failed.' });
+    }
+  });
+
+  // ── WEB PUSH (BACKGROUND MOBILE NOTIFICATIONS) ───────────────────────────
+  app.get('/api/push/vapid-public-key', (_req, res) => {
+    res.json({ publicKey: getPublicVapidKey() });
+  });
+
+  app.get('/api/push/status', requireAuth, (req: AuthedRequest, res) => {
+    const subs = getUserPushSubscriptions(req.auth!.userId).map((s) => ({
+      id: s.id,
+      endpoint: s.endpoint,
+      deviceLabel: s.deviceLabel,
+      updatedAt: s.updatedAt,
+    }));
+    res.json({
+      publicKey: getPublicVapidKey(),
+      subscribedCount: subs.length,
+      subscriptions: subs,
+    });
+  });
+
+  app.post('/api/push/subscribe', requireAuth, (req: AuthedRequest, res) => {
+    try {
+      const sub = req.body?.subscription || req.body;
+      const deviceLabel = sanitizeString(req.body?.deviceLabel || 'Mobile / Browser Device', 80);
+      const saved = saveUserPushSubscription(req.auth!.userId, sub, deviceLabel);
+      const subs = getUserPushSubscriptions(req.auth!.userId);
+      res.json({
+        ok: true,
+        id: saved.id,
+        subscribedCount: subs.length,
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Could not save push subscription.' });
+    }
+  });
+
+  app.post('/api/push/unsubscribe', requireAuth, (req: AuthedRequest, res) => {
+    const endpoint = req.body?.endpoint ? String(req.body.endpoint) : undefined;
+    const removed = removeUserPushSubscription(req.auth!.userId, endpoint);
+    const subs = getUserPushSubscriptions(req.auth!.userId);
+    res.json({ ok: true, removed, subscribedCount: subs.length });
+  });
+
+  app.post('/api/push/test', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const delaySec = Number(req.body?.delaySec || 0);
+      const result = await sendTestPushToUser(req.auth!.userId, delaySec);
+      if (result.subscriptions === 0) {
+        res.status(400).json({
+          error: 'No device is subscribed for background push yet. Tap Enable Background Push first.',
+        });
+        return;
+      }
+      res.json({ ok: true, ...result });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to send test push notification.' });
     }
   });
 

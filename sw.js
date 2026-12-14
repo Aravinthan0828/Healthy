@@ -1,4 +1,4 @@
-const CACHE_NAME = 'healthy-life-static-v1';
+const CACHE_NAME = 'healthy-life-static-v2';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -46,5 +46,100 @@ self.addEventListener('fetch', (event) => {
         return res;
       })
       .catch(() => caches.match(event.request))
+  );
+});
+
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: 'Healthy Life Reminder',
+    body: 'Time for your scheduled wellness check-in!',
+    tag: 'hl_reminder',
+    url: './?page=notifications',
+    reminderKey: 'water',
+    actionType: 'none',
+    mealType: '',
+  };
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === 'object') {
+        payload = Object.assign(payload, parsed);
+      }
+    } catch {
+      try {
+        payload.body = event.data.text() || payload.body;
+      } catch {}
+    }
+  }
+
+  let actions = [{ action: 'open', title: 'Open App' }];
+  if (payload.actionType === 'water') {
+    actions = [
+      { action: 'log_water', title: '+200 ml Done' },
+      { action: 'open', title: 'Open Water' },
+    ];
+  } else if (payload.actionType === 'meal') {
+    actions = [{ action: 'open_nutrition', title: 'Log ' + (payload.mealType || 'Meal') }];
+  } else if (payload.actionType === 'sleep') {
+    actions = [{ action: 'open_sleep', title: 'Log Sleep' }];
+  }
+
+  const options = {
+    body: payload.body,
+    icon: './assets/icons/pwa-192x192.png',
+    badge: './assets/icons/pwa-192x192.png',
+    tag: payload.tag || ('hl_' + (payload.reminderKey || 'reminder')),
+    renotify: true,
+    requireInteraction: true,
+    vibrate: [240, 110, 240, 110, 320],
+    timestamp: Date.now(),
+    data: {
+      url: payload.url || './',
+      reminderKey: payload.reminderKey || '',
+      actionType: payload.actionType || 'none',
+      mealType: payload.mealType || '',
+    },
+    actions: actions,
+  };
+
+  event.waitUntil(self.registration.showNotification(payload.title, options));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const data = (event.notification && event.notification.data) || {};
+  const action = event.action || 'open';
+
+  let targetUrl = data.url || './';
+  if (action === 'log_water') {
+    targetUrl = './?page=water&quickWater=200';
+  } else if (action === 'open_nutrition') {
+    targetUrl = './?page=nutrition' + (data.mealType ? '&meal=' + encodeURIComponent(data.mealType) : '');
+  } else if (action === 'open_sleep') {
+    targetUrl = './?page=sleep';
+  }
+
+  const resolvedUrl = new URL(targetUrl, self.location.origin + '/').href;
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (let i = 0; i < clientList.length; i++) {
+        const client = clientList[i];
+        if (client && 'focus' in client) {
+          client.postMessage({
+            type: 'HL_NOTIFICATION_ACTION',
+            action: action,
+            reminderKey: data.reminderKey || '',
+            mealType: data.mealType || '',
+            url: resolvedUrl,
+          });
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(resolvedUrl);
+      }
+    })
   );
 });

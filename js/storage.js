@@ -519,7 +519,7 @@
       },
       {
         name: prefix + 'app/src/main/AndroidManifest.xml',
-        content: '<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n    <uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <application\n        android:allowBackup="true"\n        android:label="@string/app_name"\n        android:supportsRtl="true"\n        android:theme="@style/Theme.HealthyLife"\n        android:usesCleartextTraffic="false">\n        <activity\n            android:name=".MainActivity"\n            android:configChanges="orientation|screenSize|keyboardHidden"\n            android:exported="true">\n            <intent-filter>\n                <action android:name="android.intent.action.MAIN" />\n                <category android:name="android.intent.category.LAUNCHER" />\n            </intent-filter>\n        </activity>\n    </application>\n</manifest>\n',
+        content: '<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n    <uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />\n    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />\n    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />\n    <uses-permission android:name="android.permission.VIBRATE" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <application\n        android:allowBackup="true"\n        android:label="@string/app_name"\n        android:supportsRtl="true"\n        android:theme="@style/Theme.HealthyLife"\n        android:usesCleartextTraffic="false">\n        <activity\n            android:name=".MainActivity"\n            android:configChanges="orientation|screenSize|keyboardHidden"\n            android:exported="true"\n            android:launchMode="singleTop">\n            <intent-filter>\n                <action android:name="android.intent.action.MAIN" />\n                <category android:name="android.intent.category.LAUNCHER" />\n            </intent-filter>\n        </activity>\n        <receiver android:name=".ReminderAlarmReceiver" android:exported="false" />\n        <receiver android:name=".BootReceiver" android:exported="true">\n            <intent-filter>\n                <action android:name="android.intent.action.BOOT_COMPLETED" />\n                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />\n            </intent-filter>\n        </receiver>\n    </application>\n</manifest>\n',
       },
       {
         name: prefix + 'app/src/main/res/values/strings.xml',
@@ -530,12 +530,24 @@
         content: '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <style name="Theme.HealthyLife" parent="Theme.Material3.DayNight.NoActionBar">\n        <item name="android:statusBarColor">#0F2942</item>\n    </style>\n</resources>\n',
       },
       {
+        name: prefix + 'app/src/main/java/com/healthylife/app/ReminderAlarmReceiver.kt',
+        content: 'package com.healthylife.app\n\nimport android.content.BroadcastReceiver\nimport android.content.Context\nimport android.content.Intent\n\nclass ReminderAlarmReceiver : BroadcastReceiver() {\n    override fun onReceive(context: Context, intent: Intent) {\n        val key = intent.getStringExtra("reminder_key") ?: "water"\n        val message = intent.getStringExtra("message") ?: "Time for your Healthy Life check-in!"\n        val isTest = intent.getBooleanExtra("is_test", false)\n        ReminderScheduler.showNotificationNow(context, key, message)\n        if (!isTest) ReminderScheduler.rescheduleStored(context)\n    }\n}\n',
+      },
+      {
+        name: prefix + 'app/src/main/java/com/healthylife/app/BootReceiver.kt',
+        content: 'package com.healthylife.app\n\nimport android.content.BroadcastReceiver\nimport android.content.Context\nimport android.content.Intent\n\nclass BootReceiver : BroadcastReceiver() {\n    override fun onReceive(context: Context, intent: Intent) {\n        val action = intent.action ?: return\n        if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {\n            ReminderScheduler.rescheduleStored(context)\n        }\n    }\n}\n',
+      },
+      {
+        name: prefix + 'app/src/main/java/com/healthylife/app/ReminderScheduler.kt',
+        content: 'package com.healthylife.app\n\nimport android.app.AlarmManager\nimport android.app.NotificationChannel\nimport android.app.NotificationManager\nimport android.app.PendingIntent\nimport android.content.Context\nimport android.content.Intent\nimport android.media.AudioAttributes\nimport android.media.RingtoneManager\nimport android.os.Build\nimport androidx.core.app.NotificationCompat\nimport androidx.core.app.NotificationManagerCompat\nimport org.json.JSONArray\nimport java.util.Calendar\nimport java.util.TimeZone\nimport kotlin.math.abs\n\nobject ReminderScheduler {\n    const val CHANNEL_ID = "healthy_life_reminders_v1"\n    private const val PREFS = "hl_native_reminders"\n\n    fun ensureNotificationChannel(context: Context) {\n        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {\n            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager\n            if (nm.getNotificationChannel(CHANNEL_ID) != null) return\n            val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()\n            val channel = NotificationChannel(CHANNEL_ID, "Healthy Life Reminders", NotificationManager.IMPORTANCE_HIGH).apply {\n                description = "Background water, meal, exercise, habit, and bedtime reminders."\n                enableVibration(true)\n                vibrationPattern = longArrayOf(0, 240, 110, 240, 110, 320)\n                setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION), attrs)\n                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC\n            }\n            nm.createNotificationChannel(channel)\n        }\n    }\n\n    fun syncAndSchedule(context: Context, remindersJson: String, timezoneId: String) {\n        ensureNotificationChannel(context)\n        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()\n            .putString("reminders_json", remindersJson)\n            .putString("timezone", timezoneId.ifBlank { TimeZone.getDefault().id })\n            .apply()\n        rescheduleStored(context)\n    }\n\n    fun getScheduledAlarmCount(context: Context): Int = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt("alarm_count", 0)\n\n    fun rescheduleStored(context: Context) {\n        ensureNotificationChannel(context)\n        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)\n        val raw = prefs.getString("reminders_json", "[]") ?: "[]"\n        val tz = TimeZone.getTimeZone(prefs.getString("timezone", TimeZone.getDefault().id) ?: TimeZone.getDefault().id)\n        val arr = try { JSONArray(raw) } catch (_: Exception) { JSONArray() }\n        val nowMs = System.currentTimeMillis()\n        var count = 0\n        for (i in 0 until arr.length()) {\n            val item = arr.optJSONObject(i) ?: continue\n            val en = item.opt("enabled")?.toString() ?: "true"\n            if (en == "false" || en == "0") continue\n            val key = item.optString("reminder_key", "custom_$i")\n            val freq = item.optString("frequency", "daily")\n            val title = item.optString("title", "Healthy Life Reminder")\n            val rawTime = item.optString("time", "08:00")\n            val parts = rawTime.split(":")\n            val mins = ((parts.getOrNull(0)?.toIntOrNull() ?: 8) * 60) + (parts.getOrNull(1)?.toIntOrNull() ?: 0)\n            val cal = Calendar.getInstance(tz).apply {\n                timeInMillis = nowMs\n                set(Calendar.HOUR_OF_DAY, mins / 60)\n                set(Calendar.MINUTE, mins % 60)\n                set(Calendar.SECOND, 0)\n                if (timeInMillis <= nowMs + 2000L) add(Calendar.DAY_OF_YEAR, 1)\n            }\n            scheduleExact(context, abs((key + "_" + i).hashCode()), cal.timeInMillis, key, title)\n            count++\n        }\n        prefs.edit().putInt("alarm_count", count).apply()\n    }\n\n    fun scheduleTestAlarm(context: Context, delaySeconds: Int) {\n        ensureNotificationChannel(context)\n        scheduleExact(context, 991100, System.currentTimeMillis() + delaySeconds.coerceIn(1, 30) * 1000L, "water", "Hydration check-in: Drink +200 ml water now! (Native Background Alarm)")\n    }\n\n    fun showNotificationNow(context: Context, reminderKey: String, message: String) {\n        ensureNotificationChannel(context)\n        val openIntent = Intent(context, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP }\n        val pi = PendingIntent.getActivity(context, abs(reminderKey.hashCode()), openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)\n        val notif = NotificationCompat.Builder(context, CHANNEL_ID)\n            .setSmallIcon(android.R.drawable.ic_popup_reminder)\n            .setContentTitle("Healthy Life Reminder")\n            .setContentText(message)\n            .setPriority(NotificationCompat.PRIORITY_HIGH)\n            .setDefaults(NotificationCompat.DEFAULT_ALL)\n            .setAutoCancel(true)\n            .setContentIntent(pi)\n            .build()\n        try { NotificationManagerCompat.from(context).notify(abs(reminderKey.hashCode()) + 100, notif) } catch (_: SecurityException) {}\n    }\n\n    private fun scheduleExact(context: Context, code: Int, triggerAt: Long, key: String, msg: String) {\n        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager\n        val intent = Intent(context, ReminderAlarmReceiver::class.java).apply { putExtra("reminder_key", key); putExtra("message", msg); putExtra("is_test", code == 991100) }\n        val pi = PendingIntent.getBroadcast(context, code, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)\n        try {\n            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi) else am.set(AlarmManager.RTC_WAKEUP, triggerAt, pi)\n        } catch (_: SecurityException) {}\n    }\n}\n',
+      },
+      {
         name: prefix + 'app/src/main/java/com/healthylife/app/MainActivity.kt',
-        content: 'package com.healthylife.app\n\nimport android.annotation.SuppressLint\nimport android.os.Bundle\nimport android.webkit.CookieManager\nimport android.webkit.WebSettings\nimport android.webkit.WebView\nimport android.webkit.WebViewClient\nimport androidx.activity.OnBackPressedCallback\nimport androidx.appcompat.app.AppCompatActivity\n\nclass MainActivity : AppCompatActivity() {\n    private lateinit var webView: WebView\n\n    @SuppressLint("SetJavaScriptEnabled")\n    override fun onCreate(savedInstanceState: Bundle?) {\n        super.onCreate(savedInstanceState)\n        webView = WebView(this)\n        setContentView(webView)\n        val cookieManager = CookieManager.getInstance()\n        cookieManager.setAcceptCookie(true)\n        cookieManager.setAcceptThirdPartyCookies(webView, true)\n        webView.settings.apply {\n            javaScriptEnabled = true\n            domStorageEnabled = true\n            databaseEnabled = true\n            cacheMode = WebSettings.LOAD_DEFAULT\n            useWideViewPort = true\n            loadWithOverviewMode = true\n        }\n        webView.webViewClient = WebViewClient()\n        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {\n            override fun handleOnBackPressed() {\n                if (webView.canGoBack()) webView.goBack() else finish()\n            }\n        })\n        webView.loadUrl(BuildConfig.APP_URL)\n    }\n}\n',
+        content: 'package com.healthylife.app\n\nimport android.Manifest\nimport android.annotation.SuppressLint\nimport android.content.Context\nimport android.content.pm.PackageManager\nimport android.os.Build\nimport android.os.Bundle\nimport android.webkit.CookieManager\nimport android.webkit.JavascriptInterface\nimport android.webkit.WebSettings\nimport android.webkit.WebView\nimport android.webkit.WebViewClient\nimport androidx.activity.OnBackPressedCallback\nimport androidx.activity.result.contract.ActivityResultContracts\nimport androidx.appcompat.app.AppCompatActivity\nimport androidx.core.content.ContextCompat\n\nclass MainActivity : AppCompatActivity() {\n    private lateinit var webView: WebView\n    private val notifLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }\n\n    inner class AndroidReminderBridge(private val ctx: Context) {\n        @JavascriptInterface fun isNativeAndroid(): Boolean = true\n        @JavascriptInterface fun syncReminders(remindersJson: String, timezoneId: String) { ReminderScheduler.syncAndSchedule(ctx, remindersJson, timezoneId) }\n        @JavascriptInterface fun testNativeAlarm(delaySeconds: Int) { ReminderScheduler.scheduleTestAlarm(ctx, delaySeconds) }\n        @JavascriptInterface fun getAlarmCount(): Int = ReminderScheduler.getScheduledAlarmCount(ctx)\n    }\n\n    @SuppressLint("SetJavaScriptEnabled")\n    override fun onCreate(savedInstanceState: Bundle?) {\n        super.onCreate(savedInstanceState)\n        ReminderScheduler.ensureNotificationChannel(this)\n        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {\n            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)\n        }\n        webView = WebView(this)\n        setContentView(webView)\n        val cookieManager = CookieManager.getInstance()\n        cookieManager.setAcceptCookie(true)\n        cookieManager.setAcceptThirdPartyCookies(webView, true)\n        webView.settings.apply {\n            javaScriptEnabled = true\n            domStorageEnabled = true\n            databaseEnabled = true\n            cacheMode = WebSettings.LOAD_DEFAULT\n            useWideViewPort = true\n            loadWithOverviewMode = true\n        }\n        webView.addJavascriptInterface(AndroidReminderBridge(this), "HealthyLifeAndroid")\n        webView.webViewClient = WebViewClient()\n        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {\n            override fun handleOnBackPressed() {\n                if (webView.canGoBack()) webView.goBack() else finish()\n            }\n        })\n        webView.loadUrl(BuildConfig.APP_URL)\n    }\n}\n',
       },
       {
         name: prefix + 'README.md',
-        content: '# Healthy Life — Android App Project\n\nTarget App URL: ' + safeAppUrl + '\n\nOpen this folder in Android Studio and select Build -> Build Bundle(s)/APK(s) -> Build APK(s).\n',
+        content: '# Healthy Life — Android App Project (with Background Alarms)\n\nTarget App URL: ' + safeAppUrl + '\n\nIncludes native Android AlarmManager background notifications + BootReceiver. Open this folder in Android Studio and select Build -> Build Bundle(s)/APK(s) -> Build APK(s).\n',
       },
     ];
   }
@@ -1523,6 +1535,52 @@
             if (parsed && parsed.ok === false) throw new Error(parsed.error || 'Apps Script rejected sync.');
             return { ok: true, result: parsed };
           });
+      });
+    },
+
+    getPushStatus: function () {
+      return probeServer().then(function (srv) {
+        if (!srv) return { supported: false, subscribedCount: 0, subscriptions: [] };
+        return apiFetch('./api/push/status').then(function (res) {
+          return Object.assign({ supported: true }, res || {});
+        });
+      });
+    },
+
+    getPushVapidKey: function () {
+      return probeServer().then(function (srv) {
+        if (!srv) return { publicKey: '' };
+        return apiFetch('./api/push/vapid-public-key');
+      });
+    },
+
+    subscribePush: function (subscription, deviceLabel) {
+      return probeServer().then(function (srv) {
+        if (!srv) throw new Error('Background server push requires the Node.js server.');
+        return apiFetch('./api/push/subscribe', {
+          method: 'POST',
+          body: JSON.stringify({ subscription: subscription, deviceLabel: deviceLabel }),
+        });
+      });
+    },
+
+    unsubscribePush: function (endpoint) {
+      return probeServer().then(function (srv) {
+        if (!srv) return { ok: true, subscribedCount: 0 };
+        return apiFetch('./api/push/unsubscribe', {
+          method: 'POST',
+          body: JSON.stringify({ endpoint: endpoint }),
+        });
+      });
+    },
+
+    sendTestPush: function (delaySec) {
+      return probeServer().then(function (srv) {
+        if (!srv) throw new Error('Background server push requires the Node.js server.');
+        return apiFetch('./api/push/test', {
+          method: 'POST',
+          body: JSON.stringify({ delaySec: delaySec || 0 }),
+        });
       });
     },
 
