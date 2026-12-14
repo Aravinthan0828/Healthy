@@ -66,12 +66,13 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   return crypto.timingSafeEqual(keyBuf, derivedBuf);
 }
 
-export function createSessionToken(userId: string, email: string, rememberMe = false): string {
-  const ttlMs = rememberMe ? 30 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
+export const SESSION_TTL_MS = 30 * 60 * 1000; // 30 minutes
+
+export function createSessionToken(userId: string, email: string, _rememberMe = false): string {
   const payload: SessionPayload = {
     userId,
     email,
-    exp: Date.now() + ttlMs,
+    exp: Date.now() + SESSION_TTL_MS,
   };
   const data = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = crypto.createHmac('sha256', SESSION_SECRET).update(data).digest('base64url');

@@ -172,10 +172,64 @@
       nativeAndroid: Boolean(global.HealthyLifeAndroid && global.HealthyLifeAndroid.isNativeAndroid && global.HealthyLifeAndroid.isNativeAndroid()),
       nativeAlarmCount: 0,
     },
+    appLocked: false,
+    appLockPasswordMode: false,
   };
 
   var toastSeq = 0;
   var reminderTimer = null;
+  var LAST_ACTIVITY_KEY = 'hl_last_activity_ts';
+  var SESSION_IDLE_MS = 30 * 60 * 1000;
+  var lastPingSentAt = 0;
+
+  function getLastActivityTs() {
+    try {
+      return Number(localStorage.getItem(LAST_ACTIVITY_KEY) || 0) || 0;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  function clearActivityTs() {
+    try { localStorage.removeItem(LAST_ACTIVITY_KEY); } catch (e) {}
+  }
+
+  function handleSessionExpired() {
+    if (!state.user) return;
+    var expUid = state.user.user_id;
+    S.logout().catch(function () {}).finally(function () {
+      if (expUid) {
+        try { sessionStorage.removeItem('hl_welcome_ack_' + expUid); } catch (e) {}
+      }
+      clearActivityTs();
+      state.user = null;
+      state.appLocked = false;
+      state.appLockPasswordMode = false;
+      state.showWelcomeModal = false;
+      state.biometricModal = null;
+      state.activeReminderAlert = null;
+      state.drawerOpen = false;
+      state.activePage = 'dashboard';
+      notify('Session expired after 30 minutes of inactivity. Please sign in again.', 'info');
+      renderApp();
+    });
+  }
+
+  function recordUserActivity(forcePing) {
+    var now = Date.now();
+    try { localStorage.setItem(LAST_ACTIVITY_KEY, String(now)); } catch (e) {}
+    if (state.user && !state.appLocked && (forcePing || now - lastPingSentAt >= 45000)) {
+      lastPingSentAt = now;
+      if (typeof S.pingSession === 'function') {
+        S.pingSession().catch(function (err) {
+          var msg = String((err && err.message) || '');
+          if (msg.indexOf('401') !== -1 || msg.toLowerCase().indexOf('session') !== -1 || msg.toLowerCase().indexOf('authentication') !== -1) {
+            handleSessionExpired();
+          }
+        });
+      }
+    }
+  }
 
   function urlBase64ToUint8Array(base64String) {
     var padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -251,7 +305,10 @@
           throw new Error('Notification permission was ' + perm + '. Allow notifications in browser settings to receive background alerts.');
         }
         return Promise.all([
-          navigator.serviceWorker.register('./sw.js').then(function () { return navigator.serviceWorker.ready; }),
+          navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(function (reg) {
+            if (reg && reg.update) reg.update().catch(function () {});
+            return navigator.serviceWorker.ready;
+          }),
           S.getPushVapidKey(),
         ]);
       })
@@ -259,7 +316,7 @@
         var reg = res[0];
         var keyInfo = res[1] || {};
         if (!keyInfo.publicKey) {
-          throw new Error('Background push requires the Node.js server.');
+          throw new Error('Could not connect to the push server. Please refresh the page and ensure you are online.');
         }
         return reg.pushManager.getSubscription().then(function (existing) {
           if (existing) return existing;
@@ -278,7 +335,11 @@
         notify('Background Mobile Push enabled! Alerts will ring even when the app is closed.', 'success');
       })
       .catch(function (err) {
-        notify((err && err.message) || 'Could not enable background push.', 'error');
+        var msg = (err && err.message) || 'Could not enable background push.';
+        if (msg.indexOf('401') !== -1 || msg.toLowerCase().indexOf('authentication') !== -1 || msg.toLowerCase().indexOf('session') !== -1) {
+          msg = 'Please sign out and sign back in once to activate background push alerts on this device.';
+        }
+        notify(msg, 'error');
       })
       .finally(function () {
         state.pushStatus.loading = false;
@@ -575,13 +636,19 @@
       return;
     }
 
+    if (state.appLocked) {
+      $root.html(P.renderAppLockView(state));
+      renderModals();
+      return;
+    }
+
     var pageHtml = P.renderPage(state.activePage, state);
     $root.html(P.renderShellLayout(state, pageHtml));
     renderModals();
   }
 
   function renderPageOnly() {
-    if (!state.user) {
+    if (!state.user || state.appLocked) {
       renderApp();
       return;
     }
@@ -695,20 +762,50 @@
 
   function bootstrap() {
     S.init()
-      .then(function () { return S.me(); })
+      .then(function () {
+        var lastAct = getLastActivityTs();
+        if (lastAct > 0 && (Date.now() - lastAct > SESSION_IDLE_MS)) {
+          clearActivityTs();
+          return S.logout().catch(function () {}).then(function () {
+            throw new Error('SESSION_IDLE_EXPIRED');
+          });
+        }
+        return S.me();
+      })
       .then(function (data) {
         state.user = data.user;
         state.passkeys = data.passkeys || [];
+        state.appLocked = true;
+        state.appLockPasswordMode = false;
         state.selectedDate = D.formatDateInTz(new Date(), state.user.timezone || 'Asia/Kolkata');
         state.waterDraft.time = D.getCurrentHhmm(state.user.timezone || 'Asia/Kolkata');
         syncProfileDraftFromUser();
         syncWelcomeFromSession(state.user);
+        recordUserActivity(true);
         return refreshAllData().then(function () {
           return refreshPushStatus();
         });
       })
-      .catch(function () {
+      .catch(function (err) {
         state.user = null;
+        state.appLocked = false;
+        if (err && err.message === 'SESSION_IDLE_EXPIRED') {
+          notify('Session expired after 30 minutes of inactivity. Please sign in again.', 'info');
+        } else {
+          var known = (S.getKnownPasskeys ? S.getKnownPasskeys() : []) || [];
+          var knownPins = known.filter(function (k) { return k.kind === 'pin'; });
+          if (known.length > 0 && known[0].email) {
+            state.loginDraft.email = state.loginDraft.email || known[0].email;
+          }
+          if (knownPins.length > 0 && !state.biometricModal) {
+            state.biometricModal = {
+              mode: 'login',
+              email: state.loginDraft.email || knownPins[0].email || '',
+              knownPinUsers: knownPins,
+              note: 'Biometric unlock is requested on app open. Enter your PIN or close to sign in with password.',
+            };
+          }
+        }
       })
       .finally(function () {
         state.loading = false;
@@ -904,6 +1001,13 @@
     if (reminderTimer) clearInterval(reminderTimer);
     checkDueReminders(true);
     reminderTimer = setInterval(function () {
+      if (state.user) {
+        var lastAct = getLastActivityTs();
+        if (lastAct > 0 && (Date.now() - lastAct > SESSION_IDLE_MS)) {
+          handleSessionExpired();
+          return;
+        }
+      }
       checkDueReminders(false);
     }, 15000);
   }
@@ -1023,9 +1127,28 @@
 
   // ── DOCUMENT-LEVEL DELEGATED JQUERY EVENT HANDLERS ──────────────────────────
   $(function () {
+    // 30-min active session sliding renewal & idle timeout checks
+    $(document).on('pointerdown keydown touchstart', function () {
+      if (state.user && !state.appLocked) {
+        recordUserActivity(false);
+      }
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible' && state.user) {
+        var lastAct = getLastActivityTs();
+        if (lastAct > 0 && (Date.now() - lastAct > SESSION_IDLE_MS)) {
+          handleSessionExpired();
+        } else if (!state.appLocked) {
+          recordUserActivity(true);
+        }
+      }
+    });
+
     // PWA installation hooks & background push message bridge
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('./sw.js').catch(function () {});
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(function (reg) {
+        if (reg && reg.update) reg.update().catch(function () {});
+      }).catch(function () {});
       navigator.serviceWorker.addEventListener('message', function (event) {
         var msg = event && event.data;
         if (!msg || msg.type !== 'HL_NOTIFICATION_ACTION' || !state.user) return;
@@ -1123,10 +1246,13 @@
         .then(function (res) {
           state.user = res.user;
           state.passkeys = res.passkeys || [];
+          state.appLocked = false;
+          state.appLockPasswordMode = false;
           state.selectedDate = D.formatDateInTz(new Date(), state.user.timezone || 'Asia/Kolkata');
           state.waterDraft.time = D.getCurrentHhmm(state.user.timezone || 'Asia/Kolkata');
           syncProfileDraftFromUser();
           markWelcomePendingOnLogin(state.user);
+          recordUserActivity(true);
           notify('Welcome back, ' + state.user.full_name.split(' ')[0] + '!', 'success');
           return refreshAllData().then(function () { return refreshPushStatus(); }).then(function () { checkDueReminders(true); });
         })
@@ -1167,10 +1293,13 @@
         .then(function (res) {
           state.user = res.user;
           state.passkeys = res.passkeys || [];
+          state.appLocked = false;
+          state.appLockPasswordMode = false;
           state.selectedDate = D.formatDateInTz(new Date(), state.user.timezone || 'Asia/Kolkata');
           state.waterDraft.time = D.getCurrentHhmm(state.user.timezone || 'Asia/Kolkata');
           syncProfileDraftFromUser();
           markWelcomePendingOnLogin(state.user);
+          recordUserActivity(true);
           notify('Account created! Welcome to Healthy Life.', 'success');
           return refreshAllData().then(function () { return refreshPushStatus(); }).then(function () { checkDueReminders(true); });
         })
@@ -1240,6 +1369,11 @@
           .then(function (res) {
             state.passkeys = res.passkeys || [];
             state.biometricModal = null;
+            if (state.appLocked) {
+              state.appLocked = false;
+              state.appLockPasswordMode = false;
+              recordUserActivity(true);
+            }
             notify('Device Biometric PIN Passkey saved!', 'success');
             renderApp();
           })
@@ -1252,19 +1386,78 @@
           .then(function (res) {
             state.user = res.user;
             state.passkeys = res.passkeys || [];
+            state.appLocked = false;
+            state.appLockPasswordMode = false;
             state.biometricModal = null;
             state.selectedDate = D.formatDateInTz(new Date(), state.user.timezone || 'Asia/Kolkata');
             state.waterDraft.time = D.getCurrentHhmm(state.user.timezone || 'Asia/Kolkata');
             syncProfileDraftFromUser();
             markWelcomePendingOnLogin(state.user);
+            recordUserActivity(true);
             notify('Signed in with Biometric PIN Passkey!', 'success');
-            return refreshAllData().then(function () { checkDueReminders(true); });
+            return refreshAllData().then(function () { return refreshPushStatus(); }).then(function () { checkDueReminders(true); });
           })
           .then(renderApp)
           .catch(function (err) {
             notify(err.message || 'Biometric PIN unlock failed.', 'error');
           });
       }
+    });
+
+    $(document).on('submit', '#app-unlock-pin-form', function (e) {
+      e.preventDefault();
+      if (!state.user) return;
+      var pin = String($('#app-unlock-pin-input').val() || '').trim();
+      if (!/^\d{4,6}$/.test(pin)) {
+        notify('Enter your 4 to 6 digit Biometric PIN.', 'error');
+        return;
+      }
+      state.busy = true;
+      renderApp();
+      S.loginWithBiometricPin(state.user.email, pin)
+        .then(function (res) {
+          state.user = res.user;
+          state.passkeys = res.passkeys || [];
+          state.appLocked = false;
+          state.appLockPasswordMode = false;
+          recordUserActivity(true);
+          notify('Biometric unlock verified!', 'success');
+          checkDueReminders(true);
+        })
+        .catch(function (err) {
+          notify((err && err.message) || 'Incorrect Biometric PIN.', 'error');
+        })
+        .finally(function () {
+          state.busy = false;
+          renderApp();
+        });
+    });
+
+    $(document).on('submit', '#app-unlock-password-form', function (e) {
+      e.preventDefault();
+      if (!state.user) return;
+      var pw = String($('#app-unlock-pw-input').val() || '');
+      if (!pw) {
+        notify('Please enter your account password.', 'error');
+        return;
+      }
+      state.busy = true;
+      renderApp();
+      S.verifyCurrentPassword(pw)
+        .then(function () {
+          state.appLocked = false;
+          state.appLockPasswordMode = false;
+          recordUserActivity(true);
+          notify('Unlocked Healthy Life!', 'success');
+          checkDueReminders(true);
+        })
+        .catch(function (err) {
+          notify((err && err.message) || 'Incorrect password.', 'error');
+        })
+        .finally(function () {
+          state.busy = false;
+          renderApp();
+        });
     });
 
     $(document).on('submit', '#change-password-form', function (e) {
@@ -1888,12 +2081,15 @@
             .then(function (res) {
               state.user = res.user;
               state.passkeys = res.passkeys || [];
+              state.appLocked = false;
+              state.appLockPasswordMode = false;
               state.selectedDate = D.formatDateInTz(new Date(), state.user.timezone || 'Asia/Kolkata');
               state.waterDraft.time = D.getCurrentHhmm(state.user.timezone || 'Asia/Kolkata');
               syncProfileDraftFromUser();
               markWelcomePendingOnLogin(state.user);
+              recordUserActivity(true);
               notify('Signed in with biometric passkey!', 'success');
-              return refreshAllData().then(function () { checkDueReminders(true); });
+              return refreshAllData().then(function () { return refreshPushStatus(); }).then(function () { checkDueReminders(true); });
             })
             .catch(function (err) {
               if (err && err.code === 'BIOMETRIC_PIN_FALLBACK') {
@@ -1913,6 +2109,52 @@
               state.busy = false;
               renderApp();
             });
+          break;
+
+        case 'app-unlock-webauthn':
+          if (!state.user) break;
+          var hasWebAuthnKey = (state.passkeys || []).some(function (p) { return (p.kind || 'webauthn') === 'webauthn'; });
+          state.busy = true;
+          renderApp();
+          (hasWebAuthnKey
+            ? S.loginWithPasskey(state.user.email)
+            : S.registerPasskey(state.user, navigator.platform || 'This Device'))
+            .then(function (res) {
+              if (res && res.user) state.user = res.user;
+              if (res && res.passkeys) state.passkeys = res.passkeys;
+              state.appLocked = false;
+              state.appLockPasswordMode = false;
+              recordUserActivity(true);
+              notify(hasWebAuthnKey ? 'Biometric unlock verified!' : 'Fingerprint / Face ID enabled & unlocked!', 'success');
+              checkDueReminders(true);
+            })
+            .catch(function (err) {
+              if (err && err.code === 'BIOMETRIC_PIN_FALLBACK') {
+                var hasPinKey = (state.passkeys || []).some(function (p) { return p.kind === 'pin'; });
+                if (hasPinKey) {
+                  state.appLockPasswordMode = false;
+                  notify('Enter your 4–6 digit Biometric PIN below to unlock.', 'info');
+                } else {
+                  state.biometricModal = {
+                    mode: 'setup',
+                    deviceName: navigator.platform ? (navigator.platform + ' Quick-Unlock PIN') : 'Device Quick-Unlock PIN',
+                    note: err.message,
+                  };
+                  renderModals();
+                }
+              } else {
+                notify((err && err.message) || 'Biometric verification failed.', 'error');
+              }
+            })
+            .finally(function () {
+              state.busy = false;
+              renderApp();
+            });
+          break;
+
+        case 'toggle-applock-pw':
+          state.appLockPasswordMode = !state.appLockPasswordMode;
+          renderApp();
           break;
 
         case 'pick-bio-email':
@@ -1995,7 +2237,10 @@
             if (outUid) {
               try { sessionStorage.removeItem('hl_welcome_ack_' + outUid); } catch (e) {}
             }
+            clearActivityTs();
             state.user = null;
+            state.appLocked = false;
+            state.appLockPasswordMode = false;
             state.showWelcomeModal = false;
             state.biometricModal = null;
             state.activeReminderAlert = null;
@@ -2482,7 +2727,10 @@
               if (delUid) {
                 try { sessionStorage.removeItem('hl_welcome_ack_' + delUid); } catch (e) {}
               }
+              clearActivityTs();
               state.user = null;
+              state.appLocked = false;
+              state.appLockPasswordMode = false;
               state.passkeys = [];
               state.showWelcomeModal = false;
               state.biometricModal = null;

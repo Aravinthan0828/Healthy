@@ -98,7 +98,7 @@ function sanitizeHttpUrl(rawUrl: string): string {
   } catch {
     // fallback below
   }
-  return 'https://ais-pre-qjvngwzvtri3f7y3qt42oi-920069367131.asia-northeast1.run.app';
+  return 'https://ais-pre-v5w4fyqgmcaem7rw7gfpyi-325812571258.asia-northeast1.run.app';
 }
 
 export function buildAndroidProjectZip(rawAppUrl: string): Buffer {

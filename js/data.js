@@ -32,7 +32,7 @@
   };
 
   var SHARED_PUBLIC_URL =
-    'https://ais-pre-qjvngwzvtri3f7y3qt42oi-920069367131.asia-northeast1.run.app';
+    'https://ais-pre-v5w4fyqgmcaem7rw7gfpyi-325812571258.asia-northeast1.run.app';
 
   var DEFAULT_APPS_SCRIPT_URL =
     'https://script.google.com/macros/s/AKfycbzpnN_DC0qa9E-rifacBddElzR3OjAq9KLKnwzz3E1cdHyL1YdvGjmQehDGAtDMFq7V/exec';

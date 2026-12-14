@@ -126,10 +126,10 @@
               '</div>' +
             '</div>' +
             '<div class="d-flex align-items-center justify-content-between" style="font-size:0.85rem;">' +
-              '<label class="d-inline-flex align-items-center gap-2 mb-0" style="cursor:pointer;min-height:40px;">' +
-                '<input type="checkbox" id="login-remember" class="form-check-input mt-0" ' + (state.loginDraft.remember ? 'checked' : '') + '/>' +
-                '<span>Remember me</span>' +
-              '</label>' +
+              '<span class="text-muted-hl d-inline-flex align-items-center gap-1" style="font-size:12px;">' +
+                D.iconSvg('shieldCheck', 14) +
+                '<span>30-min active session · Biometric unlock enabled</span>' +
+              '</span>' +
               '<button type="button" data-action="auth-nav" data-screen="forgot" ' +
               'class="btn btn-link p-0 fw-semibold text-decoration-none" style="color:var(--hl-accent);font-size:0.85rem;">' +
                 'Forgot password?' +
@@ -747,6 +747,85 @@
               '<button type="submit" class="hl-btn-gradient" style="min-height:40px;font-size:12px;">' + D.iconSvg('fingerprint', 15) + '<span>' + (isSetup ? 'Save Biometric PIN' : 'Unlock & Sign In') + '</span></button>' +
             '</div>' +
           '</form>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function renderAppLockView(state) {
+    var user = state.user;
+    if (!user) return '';
+    var passkeys = state.passkeys || [];
+    var hasPin = passkeys.some(function (p) { return p.kind === 'pin'; });
+    var hasWebAuthn = passkeys.some(function (p) { return (p.kind || 'webauthn') === 'webauthn'; });
+    var avatar = user.profile_picture || D.getDefaultAvatar(user.gender, user.theme_preset);
+    var firstName = String(user.full_name || '').split(' ')[0] || user.full_name;
+    var showPwFallback = Boolean(state.appLockPasswordMode) || (!hasPin && !hasWebAuthn);
+
+    return (
+      '<div class="hl-dashboard-bg min-vh-100 d-flex align-items-center justify-content-center p-3 p-sm-4">' +
+        '<div class="hl-card p-4 p-sm-5 d-flex flex-column gap-4 w-100" style="max-width:27.5rem;">' +
+          '<div class="d-flex align-items-center justify-content-between gap-2">' +
+            C.brandLogo(false) +
+            '<span class="hl-pill-soft px-2 py-1" style="font-size:11px;">' +
+              D.iconSvg('shieldCheck', 13) +
+              '<span>30m Session</span>' +
+            '</span>' +
+          '</div>' +
+
+          '<div class="d-flex align-items-center gap-3 hl-soft-box p-3">' +
+            '<img src="' + D.escapeHtml(avatar) + '" alt="' + D.escapeHtml(user.full_name) + '" referrerpolicy="no-referrer" ' +
+            'class="rounded-4 object-fit-cover border flex-shrink-0" style="width:52px;height:52px;border-color:var(--hl-border);"/>' +
+            '<div class="min-w-0">' +
+              '<div class="fw-bold text-truncate" style="font-size:1rem;">Welcome back, ' + D.escapeHtml(firstName) + '</div>' +
+              '<div class="text-muted-hl text-truncate" style="font-size:12px;">' + D.escapeHtml(user.email) + '</div>' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="d-flex flex-column gap-2">' +
+            '<button type="button" data-action="app-unlock-webauthn" ' + (state.busy ? 'disabled ' : '') + 'class="hl-btn-gradient w-100">' +
+              D.iconSvg('fingerprint', 18) +
+              '<span>' + (state.busy ? 'Verifying...' : (hasWebAuthn ? 'Unlock with Fingerprint / Face ID' : 'Enable & Unlock with Fingerprint / Face ID')) + '</span>' +
+            '</button>' +
+          '</div>' +
+
+          (hasPin && !showPwFallback
+            ? '<form id="app-unlock-pin-form" class="d-flex flex-column gap-2 pt-2 hl-divider-top">' +
+                '<label class="form-label fw-semibold mb-0" style="font-size:12px;">Or Unlock with 4–6 Digit Biometric PIN</label>' +
+                '<div class="d-flex gap-2">' +
+                  '<input type="password" inputmode="numeric" pattern="[0-9]{4,6}" minlength="4" maxlength="6" id="app-unlock-pin-input" required autofocus placeholder="••••••" ' +
+                  'class="form-control hl-input font-mono text-center fw-bold" style="letter-spacing:0.35em;font-size:1.1rem;"/>' +
+                  '<button type="submit" ' + (state.busy ? 'disabled ' : '') + 'class="hl-btn-outline flex-shrink-0 px-3" style="min-height:46px;font-size:12px;">Unlock</button>' +
+                '</div>' +
+              '</form>'
+            : '') +
+
+          (showPwFallback
+            ? '<form id="app-unlock-password-form" class="d-flex flex-column gap-2 pt-2 hl-divider-top">' +
+                '<label class="form-label fw-semibold mb-0" style="font-size:12px;">' +
+                  (!hasPin && !hasWebAuthn
+                    ? 'Verify Password to Continue (you can also set up a Biometric PIN below)'
+                    : 'Unlock with Account Password') +
+                '</label>' +
+                '<div class="d-flex gap-2">' +
+                  '<input type="password" id="app-unlock-pw-input" required placeholder="Enter your password" class="form-control hl-input"/>' +
+                  '<button type="submit" ' + (state.busy ? 'disabled ' : '') + 'class="hl-btn-outline flex-shrink-0 px-3" style="min-height:46px;font-size:12px;">Unlock</button>' +
+                '</div>' +
+              '</form>'
+            : '') +
+
+          '<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 pt-2 hl-divider-top" style="font-size:12px;">' +
+            (hasPin
+              ? '<button type="button" data-action="toggle-applock-pw" class="btn btn-link p-0 fw-semibold text-decoration-none" style="color:var(--hl-accent);font-size:12px;">' +
+                  (showPwFallback ? 'Use Biometric PIN instead' : 'Use Password instead') +
+                '</button>'
+              : '<button type="button" data-action="open-biometric-pin-setup" class="btn btn-link p-0 fw-semibold text-decoration-none" style="color:var(--hl-accent);font-size:12px;">' +
+                  '+ Set up 4–6 digit Biometric PIN' +
+                '</button>') +
+            '<button type="button" data-action="logout" class="btn btn-link p-0 fw-semibold text-decoration-none" style="color:#e11d48;font-size:12px;">' +
+              'Sign out' +
+            '</button>' +
+          '</div>' +
         '</div>' +
       '</div>'
     );
@@ -2932,6 +3011,7 @@
 
   global.HLPages = {
     renderAuthView: renderAuthView,
+    renderAppLockView: renderAppLockView,
     renderShellLayout: renderShellLayout,
     renderWelcomeModal: renderWelcomeModal,
     renderAndroidModal: renderAndroidModal,

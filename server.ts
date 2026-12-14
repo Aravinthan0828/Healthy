@@ -70,19 +70,25 @@ const MUTABLE_SHEETS = new Set<WorksheetName>(
   WORKSHEET_NAMES.filter((s) => s !== 'Users')
 );
 
-function setSessionCookie(res: Response, token: string, rememberMe: boolean) {
-  const maxAge = rememberMe ? 30 * 24 * 60 * 60 : 12 * 60 * 60;
-  res.setHeader(
-    'Set-Cookie',
-    `hl_session=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAge}`
+function setSessionCookie(res: Response, token: string, req?: Request) {
+  const maxAge = 30 * 60; // 30 minutes
+  const isHttps = Boolean(
+    req && (req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https'))
   );
+  const attrs = isHttps
+    ? `Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAge}`
+    : `Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
+  res.setHeader('Set-Cookie', `hl_session=${encodeURIComponent(token)}; ${attrs}`);
 }
 
-function clearSessionCookie(res: Response) {
-  res.setHeader(
-    'Set-Cookie',
-    'hl_session=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0'
+function clearSessionCookie(res: Response, req?: Request) {
+  const isHttps = Boolean(
+    req && (req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https'))
   );
+  const attrs = isHttps
+    ? 'Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0'
+    : 'Path=/; HttpOnly; SameSite=Lax; Max-Age=0';
+  res.setHeader('Set-Cookie', `hl_session=; ${attrs}`);
 }
 
 function extractToken(req: Request): string | null {
@@ -101,10 +107,16 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   const token = extractToken(req);
   const payload = verifySessionToken(token);
   if (!payload) {
-    res.status(401).json({ error: 'Authentication required. Please log in.' });
+    res.status(401).json({ error: 'Session expired or authentication required. Please sign in.' });
     return;
   }
   req.auth = { userId: payload.userId, email: payload.email };
+  // Sliding 30-minute session renewal when less than 25 minutes remain
+  if (payload.exp - Date.now() < 25 * 60 * 1000) {
+    const refreshed = createSessionToken(payload.userId, payload.email, true);
+    setSessionCookie(res, refreshed, req);
+    res.setHeader('X-Refreshed-Token', refreshed);
+  }
   next();
 }
 
@@ -540,7 +552,7 @@ async function startServer() {
       });
 
       const token = createSessionToken(userId, email, true);
-      setSessionCookie(res, token, true);
+      setSessionCookie(res, token, req);
       res.status(201).json({
         token,
         user: serializeUserProfile(userRow),
@@ -555,7 +567,6 @@ async function startServer() {
     try {
       const email = sanitizeString(req.body.email, 120).toLowerCase();
       const password = String(req.body.password || '');
-      const rememberMe = Boolean(req.body.remember_me);
 
       if (!email || !password) {
         res.status(400).json({ error: 'Email and password are required.' });
@@ -568,12 +579,8 @@ async function startServer() {
         return;
       }
 
-      const token = createSessionToken(userRow.user_id, userRow.email, rememberMe);
-      if (rememberMe) {
-        setSessionCookie(res, token, true);
-      } else {
-        setSessionCookie(res, token, false);
-      }
+      const token = createSessionToken(userRow.user_id, userRow.email, true);
+      setSessionCookie(res, token, req);
 
       res.json({
         token,
@@ -585,9 +592,27 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/logout', (_req, res) => {
-    clearSessionCookie(res);
+  app.post('/api/auth/logout', (req, res) => {
+    clearSessionCookie(res, req);
     res.json({ ok: true });
+  });
+
+  app.post('/api/auth/ping', requireAuth, (req: AuthedRequest, res) => {
+    const token = createSessionToken(req.auth!.userId, req.auth!.email, true);
+    setSessionCookie(res, token, req);
+    res.json({ ok: true, token, expiresInMs: 30 * 60 * 1000 });
+  });
+
+  app.post('/api/auth/verify-password', requireAuth, (req: AuthedRequest, res) => {
+    const password = String(req.body.password || '');
+    const userRow = findUserById(req.auth!.userId);
+    if (!userRow || !verifyPassword(password, userRow.password_hash)) {
+      res.status(401).json({ error: 'Incorrect password.' });
+      return;
+    }
+    const token = createSessionToken(userRow.user_id, userRow.email, true);
+    setSessionCookie(res, token, req);
+    res.json({ ok: true, token });
   });
 
   app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
@@ -761,7 +786,7 @@ async function startServer() {
     await deleteAllUserData(userId);
     deleteAllPasskeysForUser(userId);
     removeUserAvatarFiles(userId);
-    clearSessionCookie(res);
+    clearSessionCookie(res, req);
     res.json({ ok: true });
   });
 
@@ -849,7 +874,7 @@ async function startServer() {
       return;
     }
     const token = createSessionToken(userRow.user_id, userRow.email, true);
-    setSessionCookie(res, token, true);
+    setSessionCookie(res, token, req);
     res.json({
       token,
       user: serializeUserProfile(userRow),
@@ -896,7 +921,7 @@ async function startServer() {
       return;
     }
     const token = createSessionToken(userRow.user_id, userRow.email, true);
-    setSessionCookie(res, token, true);
+    setSessionCookie(res, token, req);
     res.json({
       token,
       user: serializeUserProfile(userRow),

@@ -12,31 +12,40 @@
   var serverModePromise = null;
   var isServerAvailable = false;
 
-  function probeServer() {
-    if (serverModePromise) return serverModePromise;
+  function probeServer(forceRetry) {
+    if (serverModePromise && !forceRetry) return serverModePromise;
     if (typeof window === 'undefined' || window.location.protocol === 'file:') {
       isServerAvailable = false;
-      serverModePromise = Promise.resolve(false);
-      return serverModePromise;
+      return Promise.resolve(false);
     }
-    var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    var timer = controller ? setTimeout(function () { controller.abort(); }, 1200) : null;
-    serverModePromise = fetch('./api/health', {
-      cache: 'no-store',
-      signal: controller ? controller.signal : undefined,
-    })
-      .then(function (res) {
-        if (timer) clearTimeout(timer);
-        var ct = res.headers.get('content-type') || '';
-        if (!res.ok || ct.indexOf('application/json') === -1) return false;
-        return res.json().then(function (j) { return Boolean(j && j.ok); }).catch(function () { return false; });
+    var attemptProbe = function (timeoutMs) {
+      var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      var timer = controller ? setTimeout(function () { controller.abort(); }, timeoutMs) : null;
+      return fetch('./api/health', {
+        cache: 'no-store',
+        signal: controller ? controller.signal : undefined,
       })
-      .catch(function () {
-        if (timer) clearTimeout(timer);
-        return false;
+        .then(function (res) {
+          if (timer) clearTimeout(timer);
+          var ct = res.headers.get('content-type') || '';
+          if (!res.ok || ct.indexOf('application/json') === -1) return false;
+          return res.json().then(function (j) { return Boolean(j && j.ok); }).catch(function () { return false; });
+        })
+        .catch(function () {
+          if (timer) clearTimeout(timer);
+          return false;
+        });
+    };
+    serverModePromise = attemptProbe(5000)
+      .then(function (ok) {
+        if (ok) return true;
+        return attemptProbe(5000);
       })
       .then(function (ok) {
         isServerAvailable = ok;
+        if (!ok) {
+          serverModePromise = null;
+        }
         return ok;
       });
     return serverModePromise;
@@ -52,6 +61,8 @@
       headers.set('Authorization', 'Bearer ' + memoryToken);
     }
     return fetch(url, Object.assign({}, options, { headers: headers, credentials: 'include' })).then(function (res) {
+      var refreshed = res.headers.get('X-Refreshed-Token');
+      if (refreshed) memoryToken = refreshed;
       if (res.status === 204) return undefined;
       var ct = res.headers.get('content-type') || '';
       if (ct.indexOf('application/json') !== -1) {
@@ -186,18 +197,25 @@
     }
   }
 
-  function saveSessionLocal(userId, rememberMe) {
+  var SESSION_TTL_MS = 30 * 60 * 1000; // 30 minutes
+
+  function saveSessionLocal(userId) {
     var payload = {
       userId: userId,
-      exp: Date.now() + (rememberMe ? 30 : 1) * 24 * 60 * 60 * 1000,
+      exp: Date.now() + SESSION_TTL_MS,
     };
-    if (rememberMe) {
-      localStorage.setItem(SESSION_KEY, JSON.stringify(payload));
-      sessionStorage.removeItem(SESSION_KEY);
-    } else {
-      sessionStorage.setItem(SESSION_KEY, JSON.stringify(payload));
-      localStorage.removeItem(SESSION_KEY);
+    localStorage.setItem(SESSION_KEY, JSON.stringify(payload));
+    sessionStorage.removeItem(SESSION_KEY);
+  }
+
+  function touchSessionLocal() {
+    var s = loadJsonMap(SESSION_KEY, null) || loadJsonMapSession(SESSION_KEY, null);
+    if (!s || !s.userId) return;
+    if (s.exp && Date.now() > s.exp) {
+      clearSessionLocal();
+      return;
     }
+    saveSessionLocal(s.userId);
   }
 
   function clearSessionLocal() {
@@ -1538,8 +1556,44 @@
       });
     },
 
-    getPushStatus: function () {
+    pingSession: function () {
       return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/auth/ping', { method: 'POST', body: '{}' }).then(function (res) {
+            if (res && res.token) memoryToken = res.token;
+            return res;
+          });
+        }
+        touchSessionLocal();
+        return { ok: true, expiresInMs: SESSION_TTL_MS };
+      });
+    },
+
+    verifyCurrentPassword: function (password) {
+      return probeServer().then(function (srv) {
+        if (srv) {
+          return apiFetch('./api/auth/verify-password', {
+            method: 'POST',
+            body: JSON.stringify({ password: password }),
+          }).then(function (res) {
+            if (res && res.token) memoryToken = res.token;
+            return res;
+          });
+        }
+        var userId = getSessionUserIdLocal();
+        var db = loadDb();
+        var userRow = db.Users.find(function (u) { return String(u.user_id) === String(userId); });
+        if (!userRow) return Promise.reject(new Error('Session expired. Please sign in again.'));
+        return verifyPasswordLocal(password, userRow.password_hash).then(function (valid) {
+          if (!valid) throw new Error('Incorrect password.');
+          touchSessionLocal();
+          return { ok: true };
+        });
+      });
+    },
+
+    getPushStatus: function () {
+      return probeServer(true).then(function (srv) {
         if (!srv) return { supported: false, subscribedCount: 0, subscriptions: [] };
         return apiFetch('./api/push/status').then(function (res) {
           return Object.assign({ supported: true }, res || {});
@@ -1548,15 +1602,15 @@
     },
 
     getPushVapidKey: function () {
-      return probeServer().then(function (srv) {
+      return probeServer(true).then(function (srv) {
         if (!srv) return { publicKey: '' };
         return apiFetch('./api/push/vapid-public-key');
       });
     },
 
     subscribePush: function (subscription, deviceLabel) {
-      return probeServer().then(function (srv) {
-        if (!srv) throw new Error('Background server push requires the Node.js server.');
+      return probeServer(true).then(function (srv) {
+        if (!srv) throw new Error('Background push server is unreachable right now. Please check your connection or use the Android APK.');
         return apiFetch('./api/push/subscribe', {
           method: 'POST',
           body: JSON.stringify({ subscription: subscription, deviceLabel: deviceLabel }),
@@ -1565,7 +1619,7 @@
     },
 
     unsubscribePush: function (endpoint) {
-      return probeServer().then(function (srv) {
+      return probeServer(true).then(function (srv) {
         if (!srv) return { ok: true, subscribedCount: 0 };
         return apiFetch('./api/push/unsubscribe', {
           method: 'POST',
@@ -1575,8 +1629,8 @@
     },
 
     sendTestPush: function (delaySec) {
-      return probeServer().then(function (srv) {
-        if (!srv) throw new Error('Background server push requires the Node.js server.');
+      return probeServer(true).then(function (srv) {
+        if (!srv) throw new Error('Background push server is unreachable right now. Please check your connection or use the Android APK.');
         return apiFetch('./api/push/test', {
           method: 'POST',
           body: JSON.stringify({ delaySec: delaySec || 0 }),
